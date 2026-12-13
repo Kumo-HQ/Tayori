@@ -69,9 +69,7 @@ def upload_attachment(filename: str, mime_type: str, content_base64: str) -> dic
     """Upload original authorized file bytes as base64. Never invent bytes or regenerate an original. Use returned ID in create_request or submit_response."""
     if not filename or len(filename)>200 or any(ord(x)<32 or x in "/\\" for x in filename) or filename in (".",".."):
         raise ValueError("Invalid filename")
-    if not re.fullmatch(r"[A-Za-z0-9!#@mcp.tool()
-def create_request^_.+-]+/[A-Za-z0-9!#@mcp.tool()
-def create_request^_.+-]+",mime_type) or len(mime_type)>120:
+    if not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+",mime_type) or len(mime_type)>120:
         raise ValueError("Invalid MIME type")
     if len(content_base64)>4*((MAX_ATTACHMENT_BYTES+2)//3): raise ValueError("Attachment too large")
     data=base64.b64decode(content_base64,validate=True)
