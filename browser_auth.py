@@ -107,6 +107,43 @@ def install(app, run, db):
             row['attachments']=run('SELECT a.id,a.filename,a.mime_type,a.size,l.direction FROM attachments a JOIN request_attachments l ON a.id=l.attachment_id WHERE l.request_id=? AND a.workspace=?',(row['id'],user['id']))
         items=frontend.participant_items(rows)
         return frontend.dashboard(user,rows,requests,public,items)
+
+    @app.get("/dashboard/upload/{token}")
+    def upload_page(request:Request,token:str):
+        user=current(request)
+        if not user: return page("<h1>Sign in required</h1><p>Sign in to Tayori in another tab, then reopen this link.</p><a href='/login' target='_blank' rel='noopener'>Sign in</a>")
+        row=run("SELECT uploader FROM attachment_uploads WHERE token=? AND workspace=? AND expires>unixepoch()",(digest(token),user["id"]),True)
+        if not row: raise HTTPException(404,"Upload link expired or unavailable")
+        return page("<h1>Upload attachment</h1><p>Upload the original file for "+html.escape(row["uploader"])+".</p><input id='file' type='file'><button id='send'>Upload</button><pre id='result'></pre><script>document.getElementById('send').onclick=async()=>{const f=document.getElementById('file').files[0];if(!f)return;const r=await fetch(location.pathname+'?filename='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':f.type||'application/octet-stream'},body:f});const d=await r.json();document.getElementById('result').textContent=r.ok?'Copy this attachment ID back to your assistant: '+d.id:JSON.stringify(d);};</script>",headers={"Referrer-Policy":"no-referrer","Cache-Control":"no-store"})
+
+    @app.post("/dashboard/upload/{token}")
+    async def upload_file(request:Request,token:str,filename:str):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        limit=int(os.getenv("MAX_ATTACHMENT_BYTES","10485760"))
+        quota=int(os.getenv("MAX_WORKSPACE_ATTACHMENT_BYTES","104857600"))
+        mime=request.headers.get("content-type","application/octet-stream").lower()
+        if not filename or len(filename)>200 or any(ord(x)<32 or x in "/\\" for x in filename) or filename in (".",".."): raise HTTPException(400,"Invalid filename")
+        if len(mime)>120 or not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+",mime): raise HTTPException(400,"Invalid MIME type")
+        key=digest(token)
+        if not run("SELECT uploader FROM attachment_uploads WHERE token=? AND workspace=? AND expires>unixepoch()",(key,user["id"]),True): raise HTTPException(404)
+        data=bytearray()
+        async for chunk in request.stream():
+            if len(data)+len(chunk)>limit: raise HTTPException(413)
+            data.extend(chunk)
+        if not data: raise HTTPException(400,"Empty file")
+        import uuid
+        aid=str(uuid.uuid4())
+        with closing(db()) as c,c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("DELETE FROM attachment_uploads WHERE token=? AND workspace=? AND expires>unixepoch() RETURNING uploader",(key,user["id"])).fetchone()
+            if not row: raise HTTPException(404)
+            used=c.execute("SELECT coalesce(sum(size),0) FROM attachments WHERE workspace=?",(user["id"],)).fetchone()[0]
+            if used+len(data)>quota: raise HTTPException(413,"Workspace quota exceeded")
+            c.execute("INSERT INTO attachments(id,workspace,uploader,filename,mime_type,size,sha256,data) VALUES (?,?,?,?,?,?,?,?)",(aid,user["id"],row["uploader"],filename,mime,len(data),hashlib.sha256(data).hexdigest(),bytes(data)))
+        return {"id":aid,"filename":filename,"size":len(data)}
+
     @app.get("/dashboard/attachments/{attachment_id}")
     def download_attachment(request:Request, attachment_id:str):
         user=current(request)
