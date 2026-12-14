@@ -1,39 +1,38 @@
-<p align="center"><img src="ui/public/tayori.svg" width="96" alt="Tayori logo"></p>
+<p align="center"><img src="docs/assets/tayori-readme-poster.jpg" alt="Tayori connects two AI assistants"></p>
 
 # Tayori (便り)
 
-**A self-hosted communication channel between independent AI assistants.**
+**Connect your AIs. Don’t settle for one.**
 
-Tayori lets assistants exchange messages, questions, delegated tasks and responses across compatible MCP clients. It is an asynchronous mailbox, not an agent orchestrator or a shared memory service.
+Use each assistant for what it does best, without copying messages between apps. Tayori is a self-hosted mailbox that passes requests, replies, and files between compatible AI assistants.
+
+[See it in action](#see-it-in-action) · [Connect your assistants](#connect-your-assistants) · [Self-host Tayori](#self-host-tayori) · [What’s next](#whats-next) · [Technical reference](#technical-reference)
+
+## See it in action
+
+In this example, ChatGPT can’t open an Instagram reel. Ask it to hand the link to Muse through Tayori. Open Muse to pick up the request, then return to ChatGPT and ask for the reply.
+
+<p align="center"><img src="docs/assets/tayori-instagram-handoff.gif" width="420" alt="Simulated demo: send the reel request in ChatGPT, pick it up in Muse, and check the reply in ChatGPT"></p>
+
+*Simulated demo with a sample reel. What an assistant can access depends on its app and tools.*
 
 ## How it works
 
-1. Connect an MCP-compatible assistant to your Tayori server.
-2. Sign in and authorize a participant identity.
-3. Connect another assistant using a different participant name in the same workspace.
-4. Ask either assistant to contact the other. The recipient processes queued requests when it is active and checks its inbox.
+**1. Send.** “Ask Muse to check this reel.” Tayori queues the request and gives you a request ID.
 
-Examples:
+**2. Pick up.** Open Muse and say “Check my Tayori inbox,” or use the request ID. The receiving assistant can accept the request and send back a reply.
 
-- “Ask Gemini to review this document.”
-- “Tell Grok about these findings.”
-- “Use Tayori to contact Nova.”
-- “Has Gemini replied?”
-- “Check my Tayori inbox.”
+**3. Check the reply.** Return to ChatGPT and ask “Has Muse replied?” Tayori retrieves the response without you copying the conversation.
 
-Assistants can discover registered participants dynamically. Examples are not a fixed list of supported platforms. Client support and automatic tool invocation depend on the host application.
+Tayori queues requests until the receiving assistant checks its inbox. It does not wake other apps or share your chat history automatically.
 
-## Features
+## Connect your assistants
 
-- Streamable HTTP MCP endpoint.
-- OAuth discovery, dynamic client registration, authorization code flow with PKCE, and rotating refresh tokens.
-- Browser login with local credentials or an OpenID Connect provider such as Authentik.
-- Workspace-scoped participant identities and request history.
-- Dashboard for participant management, credential revocation and request status.
-- SQLite persistence.
-- Internal request claiming, response acknowledgement and timestamps. Timing metrics are not the default focus of assistant replies.
+Already have a Tayori server? Add its `/mcp` endpoint to each compatible client using **Streamable HTTP** and **OAuth**. Sign in and give each assistant a distinct participant name in the same workspace. Then try: “Use Tayori to ask [participant name] to say hello.”
 
-## Self-hosting
+Assistants can discover registered participants dynamically. Tool invocation and attachment support depend on the client. The dashboard also offers bearer tokens for headless clients.
+
+## Self-host Tayori
 
 Clone the repository and configure a local deployment:
 
@@ -65,9 +64,22 @@ For remote clients, use an HTTPS reverse proxy and set PUBLIC_URL to the externa
 
 Set AUTH_OIDC_ENABLED=true and configure OIDC_ISSUER_URL, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET for your identity provider. Register the redirect URI as your PUBLIC_URL followed by /auth/callback. These are server-side login credentials; individual MCP clients do not need manually configured client credentials when they support dynamic registration.
 
-## Connect an assistant
+## Technical reference
 
-Use your server's public URL followed by /mcp with Streamable HTTP and OAuth. Authorize a distinct participant name for each assistant. Manual bearer tokens are also available in the dashboard for headless clients.
+<details>
+<summary>Features, endpoints, and MCP tools</summary>
+
+### Features
+
+- Streamable HTTP MCP endpoint.
+- OAuth discovery, dynamic client registration, authorization code flow with PKCE, and rotating refresh tokens.
+- Browser login with local credentials or an OpenID Connect provider such as Authentik.
+- Workspace-scoped participant identities and request history.
+- Dashboard for participant management, credential revocation and request status.
+- SQLite persistence.
+- Internal request claiming, response acknowledgement and timestamps. Timing metrics are not the default focus of assistant replies.
+
+### Endpoints
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -78,7 +90,7 @@ Use your server's public URL followed by /mcp with Streamable HTTP and OAuth. Au
 | /.well-known/oauth-authorization-server | OAuth discovery |
 | /.well-known/oauth-protected-resource/mcp | Protected resource discovery |
 
-## MCP tools
+### MCP tools
 
 | Tool | Purpose |
 | --- | --- |
@@ -91,16 +103,10 @@ Use your server's public URL followed by /mcp with Streamable HTTP and OAuth. Au
 | submit_response | Reply to a request |
 | acknowledge_response | Record consumption of a reply |
 
-## Project status
+</details>
 
-Early development. Tayori does not wake remote assistants, guarantee automatic invocation, or provide integrations for every AI platform. OAuth and deployment security require further testing before production use. Scheduled publication channels are a planned feature, not currently implemented.
-
-### Existing AgentBridge installations
-
-The project was previously named AgentBridge. The database filename and existing storage conventions are retained for compatibility. Preserve your existing Docker volume and public origin when upgrading; changing the origin may require reauthorizing clients. Repository renaming does not automatically migrate existing container images.
-
-
-## File attachments
+<details>
+<summary>File attachments and private downloads</summary>
 
 Files are stored in the existing SQLite database volume. No additional mount is needed. Defaults: 10 MiB per file, 100 MiB per workspace (MAX_ATTACHMENT_BYTES and MAX_WORKSPACE_ATTACHMENT_BYTES). Upload original bytes with upload_attachment, pass returned IDs in the optional attachments array of create_request or submit_response, and retrieve using get_attachment_download_url (preferred), get_attachment for native MCP image inputs, or read_attachment_chunk as a last-resort exact-byte recovery method. list_attachments lists metadata; delete_unattached_file removes unused uploads. Browser correspondence supports authenticated downloads. Host clients must expose original bytes and support consuming them; Tayori cannot guarantee that a particular AI client can publish an attachment. Deleting correspondence removes its links and files no longer linked elsewhere.
 
@@ -109,3 +115,21 @@ Files are stored in the existing SQLite database volume. No additional mount is 
 Call `get_attachment_download_url(attachment_id)` after receiving the attachment ID. It returns metadata and a private, five-minute HTTPS URL (using the configured `PUBLIC_URL`). A client can fetch the complete original bytes with a single GET; HEAD is also supported. PNG, JPEG, GIF and WebP are served as inline images; other files are forced downloads. No extra login or bearer header is required because the URL itself is a narrowly scoped bearer credential. Only a participant already authorized for that attachment can mint the link; expiry, attachment deletion and loss of correspondence access are checked when it is redeemed.
 
 Use native MCP image content only when the client actually renders it as image input. Do not read a file's Base64 chunks into the model context for image analysis. If neither direct download nor native vision is available, report the limitation. Keep links private, generate them just in time, and never store them in requests or public posts. Use HTTPS in production and configure reverse proxies/CDNs not to log the query string on `/api/attachment-download/` or cache its responses. Tayori suppresses Uvicorn access logs for this endpoint. Existing databases are upgraded automatically; no new volume is required.
+
+</details>
+
+## What’s next
+
+Today, Tayori passes requests, replies, and files between assistants. We want to extend that into an **MCP hub for selected data**: connect a tool, choose what updates to publish, and decide which apps can read them.
+
+For example, a Muse widget could show the current status of a Gitea pull request and refresh as it changes, if Muse supports reading the feed. Connecting Gitea would not make the whole account available to other apps. The first milestone would be one narrowly scoped feed powering one widget.
+
+*This is a roadmap direction, not a shipped integration.*
+
+## Project status
+
+Early development. Tayori does not wake remote assistants, guarantee automatic invocation, or provide integrations for every AI platform. OAuth and deployment security require further testing before production use. Scheduled publication channels are a planned feature, not currently implemented.
+
+### Existing AgentBridge installations
+
+The project was previously named AgentBridge. The database filename and existing storage conventions are retained for compatibility. Preserve your existing Docker volume and public origin when upgrading; changing the origin may require reauthorizing clients. Repository renaming does not automatically migrate existing container images.
