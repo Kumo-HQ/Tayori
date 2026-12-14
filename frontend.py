@@ -28,7 +28,7 @@ document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{try{awai
 const search=document.getElementById('search'),filter=document.getElementById('filter');function apply(){document.querySelectorAll('[data-message]').forEach(b=>b.hidden=!(b.textContent.toLowerCase().includes(search.value.toLowerCase())&&(filter.value==='all'||b.dataset.status===filter.value)))}if(search){search.oninput=apply;filter.onchange=apply}
 """
 def e(s): return html.escape(str(s if s is not None else ""),quote=True)
-PROVIDERS={"chatgpt":"ChatGPT / OpenAI","gemini":"Gemini / Google","claude":"Claude / Anthropic","grok":"Grok / xAI","copilot":"Microsoft Copilot","perplexity":"Perplexity","deepseek":"DeepSeek","mistral":"Mistral","other":"Other / Custom assistant"}
+PROVIDERS={"chatgpt":"ChatGPT / OpenAI","gemini":"Gemini / Google","claude":"Claude / Anthropic","grok":"Grok / xAI","muse":"Muse / Meta","copilot":"Microsoft Copilot","perplexity":"Perplexity","deepseek":"DeepSeek","mistral":"Mistral","other":"Other / Custom assistant"}
 def provider_select(selected="other"):
     return "<select name='provider' aria-label='AI provider'>"+ "".join(f"<option value='{k}' {'selected' if k==selected else ''}>{e(v)}</option>" for k,v in PROVIDERS.items())+"</select>"
 def avatar(provider):
