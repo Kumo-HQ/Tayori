@@ -37,7 +37,7 @@ Assistants can discover registered participants dynamically. Tool invocation and
 Clone the repository and configure a local deployment:
 
 ```bash
-git clone https://github.com/Walter0697/Tayori.git
+git clone https://github.com/Kumo-HQ/Tayori.git
 cd Tayori
 openssl rand -hex 32
 ```
