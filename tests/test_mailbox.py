@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 from unittest.mock import patch
+from urllib.parse import urlsplit, parse_qs
 import httpx
 from fastapi.testclient import TestClient
 import app
@@ -66,9 +67,10 @@ class NativeAttachment(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
             "DATABASE_PATH": os.path.join(temp, "native.db"),
             "HOSTED_FILE_DOMAINS": "oaiusercontent.com,openai.com",
-        }), patch.dict(app.participants, {"native-test": token}), TestClient(app.app) as client:
-            def rpc(method, params):
-                response = client.post("/mcp", headers=headers, json={
+            "PUBLIC_URL": "https://tayori.example",
+        }), patch.dict(app.participants, {"native-test": token, "native-reader": token+"-reader", "native-stranger": token+"-stranger"}), TestClient(app.app) as client:
+            def rpc(method, params, caller=token):
+                response = client.post("/mcp", headers={**headers, "Authorization": f"Bearer {caller}"}, json={
                     "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
                 })
                 self.assertEqual(response.status_code, 200, response.text)
@@ -89,7 +91,7 @@ class NativeAttachment(unittest.TestCase):
                              dict.fromkeys(("download_url", "file_id", "mime_type", "file_name"), "string"))
             self.assertIs(file_schema["additionalProperties"], False)
             for name in ("upload_attachment", "prepare_attachment_upload",
-                         "get_attachment", "read_attachment_chunk", "create_request"):
+                         "get_attachment", "get_attachment_download_url", "read_attachment_chunk", "create_request"):
                 self.assertIn(name, tools)
 
             # Simulate a host-issued HTTPS reference, not a public network fetch.
@@ -119,6 +121,72 @@ class NativeAttachment(unittest.TestCase):
                 result = rpc("tools/call", {"name": "upload_hosted_attachment",
                              "arguments": {"file": {**file, "unexpected": "value"}}})
                 self.assertTrue(result["isError"])
+
+            def call(name, arguments, caller=token):
+                return rpc("tools/call", {"name": name, "arguments": arguments}, caller)
+
+            def success(name, arguments, caller=token):
+                result = call(name, arguments, caller)
+                self.assertFalse(result.get("isError", False), result)
+                return json.loads(result["content"][0]["text"])
+
+            aid = meta["id"]
+            args = {"attachment_id": aid}
+            self.assertTrue(call("get_attachment_download_url", args, token+"-reader")["isError"])
+            self.assertTrue(call("get_attachment_download_url", args, token+"-stranger")["isError"])
+            request = success("create_request", {"title": "image", "instructions": "describe", "assigned_to": "native-reader", "attachments": [aid]})
+            grant = success("get_attachment_download_url", args, token+"-reader")
+            self.assertEqual(grant["expires_in"], 300)
+            self.assertEqual(grant["sha256"], hashlib.sha256(png).hexdigest())
+            url = urlsplit(grant["download_url"])
+            self.assertEqual(url.netloc, "tayori.example")
+            path = url.path + "?" + url.query
+            download = client.get(path)
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual(download.content, png)
+            self.assertEqual(download.headers["content-type"], "image/png")
+            self.assertTrue(download.headers["content-disposition"].startswith("inline;"))
+            self.assertIn("no-store", download.headers["cache-control"])
+            self.assertEqual(download.headers["referrer-policy"], "no-referrer")
+            self.assertEqual(download.headers["x-content-type-options"], "nosniff")
+            head = client.head(path)
+            self.assertEqual(head.status_code, 200)
+            self.assertEqual(head.headers["content-length"], str(len(png)))
+            self.assertEqual(head.content, b"")
+            self.assertEqual(client.get(url.path).status_code, 404)
+            self.assertEqual(client.get(url.path+"?token=invalid").status_code, 404)
+            self.assertEqual(client.get(path.replace(aid, "00000000-0000-0000-0000-000000000000")).status_code, 404)
+            self.assertEqual(client.get("/api/requests?"+url.query).status_code, 401)
+            self.assertEqual(client.post(path).status_code, 401)
+
+            # A similarly named participant in a different workspace cannot mint a link.
+            foreign = "test-foreign-token-1234567890123456"
+            app.run("INSERT INTO participants(owner,name,token_hash) VALUES(?,?,?)",
+                    ("other-owner", "native-reader", hashlib.sha256(foreign.encode()).hexdigest()))
+            self.assertTrue(call("get_attachment_download_url", args, foreign)["isError"])
+
+            # Expiry and removal of the correspondence invalidate issued links.
+            digest = hashlib.sha256(parse_qs(url.query)["token"][0].encode()).hexdigest()
+            app.run("UPDATE attachment_downloads SET expires=unixepoch()-1 WHERE token_hash=?", (digest,))
+            self.assertEqual(client.get(path).status_code, 404)
+            fresh = success("get_attachment_download_url", args, token+"-reader")
+            fresh_url = urlsplit(fresh["download_url"])
+            fresh_path = fresh_url.path + "?" + fresh_url.query
+            self.assertEqual(client.get(fresh_path).status_code, 200)
+            app.run("DELETE FROM request_attachments WHERE request_id=?", (request["id"],))
+            self.assertEqual(client.get(fresh_path).status_code, 404)
+            self.assertTrue(call("get_attachment_download_url", args, token+"-reader")["isError"])
+
+            # Active content is always a forced download and not rendered as HTML/SVG.
+            html = success("upload_attachment", {"filename": "page.html", "mime_type": "text/html",
+                           "content_base64": base64.b64encode(b"<html>test</html>").decode()})
+            html_url = urlsplit(success("get_attachment", {"attachment_id": html["id"]})["download_url"])
+            response = client.get(html_url.path + "?" + html_url.query)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["content-type"], "application/octet-stream")
+            self.assertTrue(response.headers["content-disposition"].startswith("attachment;"))
+            success("delete_unattached_file", {"attachment_id": html["id"]})
+            self.assertEqual(client.get(html_url.path + "?" + html_url.query).status_code, 404)
 
 if __name__ == "__main__":
     unittest.main()
