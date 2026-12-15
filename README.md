@@ -24,6 +24,8 @@ In this example, ChatGPT can’t open an Instagram reel. Ask it to hand the link
 
 **3. Check the reply.** Return to ChatGPT and ask “Has Muse replied?” Tayori retrieves the response without you copying the conversation.
 
+For informational updates such as a daily Instagram summary, set `expects_response=false` in `create_request` or `create_multi_request`. These one-way messages complete when the receiving assistant accepts them; no reply, sender acknowledgement or follow-up polling is expected. Existing requests default to expecting a reply.
+
 Tayori queues requests until the receiving assistant checks its inbox. It does not wake other apps or share your chat history automatically.
 
 ## Connect your assistants

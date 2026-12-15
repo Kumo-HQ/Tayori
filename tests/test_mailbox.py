@@ -16,6 +16,7 @@ class Mailbox(unittest.TestCase):
         req = app.create_request("test", "instructions", "specialist", [{"type":"url","value":"https://example.com"}])
         rid = req["id"]
         self.assertEqual(req["refs"][0]["type"], "url")
+        self.assertIs(req["expects_response"], True)
         with self.assertRaises(ValueError):
             app.accept_request(rid)
         app.identity.set("specialist")
@@ -31,6 +32,30 @@ class Mailbox(unittest.TestCase):
         app.identity.set("unrelated")
         with self.assertRaises(ValueError):
             app.get_request(rid)
+
+    def test_one_way_message(self):
+        app.identity.set("dot")
+        req=app.create_request("Daily summary", "FYI only", "specialist", expects_response=False)
+        rid=req["id"]
+        self.assertIs(req["expects_response"], False)
+        self.assertEqual(req["status"], "pending")
+        with self.assertRaises(ValueError):
+            app.accept_request(rid)
+        app.identity.set("specialist")
+        self.assertIs(app.get_request(rid)["expects_response"], False)
+        delivered=app.accept_request(rid)
+        self.assertEqual(delivered["status"], "completed")
+        self.assertIsNone(delivered["response"])
+        self.assertIsNone(delivered["lease_until"])
+        self.assertIsNotNone(delivered["completed"])
+        with self.assertRaises(ValueError):
+            app.submit_response(rid,"unwanted reply")
+        with self.assertRaises(ValueError):
+            app.accept_request(rid)
+        app.identity.set("dot")
+        self.assertEqual(app.get_request(rid)["status"], "completed")
+        with self.assertRaises(ValueError):
+            app.acknowledge_response(rid)
 
     def test_workspace_isolation(self):
         try:
@@ -79,6 +104,10 @@ class NativeAttachment(unittest.TestCase):
                 return message["result"]
 
             tools = {t["name"]: t for t in rpc("tools/list", {})["tools"]}
+            for tool_name in ("create_request", "create_multi_request"):
+                expected=tools[tool_name]["inputSchema"]["properties"]["expects_response"]
+                self.assertEqual(expected["type"], "boolean")
+                self.assertIs(expected["default"], True)
             native = tools["upload_hosted_attachment"]
             self.assertEqual(native["_meta"]["openai/fileParams"], ["file"])
             schema = native["inputSchema"]
@@ -134,6 +163,18 @@ class NativeAttachment(unittest.TestCase):
             args = {"attachment_id": aid}
             self.assertTrue(call("get_attachment_download_url", args, token+"-reader")["isError"])
             self.assertTrue(call("get_attachment_download_url", args, token+"-stranger")["isError"])
+            dispatch=success("create_multi_request", {"title":"Updates", "instructions":"FYI",
+                "recipients":[{"assigned_to":"native-reader"},{"assigned_to":"native-stranger","expects_response":True}],
+                "expects_response":False})
+            by_name={r["assignee"]:r for r in dispatch["requests"]}
+            self.assertIs(by_name["native-reader"]["expects_response"],False)
+            self.assertIs(by_name["native-stranger"]["expects_response"],True)
+            delivered=success("accept_request", {"request_id":by_name["native-reader"]["id"]}, token+"-reader")
+            self.assertEqual(delivered["status"],"completed")
+            self.assertIsNone(delivered["response"])
+            self.assertTrue(call("submit_response", {"request_id":delivered["id"],"content":"reply"}, token+"-reader")["isError"])
+            self.assertEqual(success("get_dispatch", {"dispatch_id":dispatch["dispatch_id"]})["completed"],1)
+
             request = success("create_request", {"title": "image", "instructions": "describe", "assigned_to": "native-reader", "attachments": [aid]})
             grant = success("get_attachment_download_url", args, token+"-reader")
             self.assertEqual(grant["expires_in"], 300)
