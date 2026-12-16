@@ -5,7 +5,7 @@ from fastapi import Request, HTTPException
 from fastapi.responses import JSONResponse, HTMLResponse, RedirectResponse
 from contextlib import closing
 
-from frontend import page, provider_select, PROVIDERS
+from ..web.views import page, provider_select, PROVIDERS
 
 def hash_token(value):
     return hashlib.sha256(value.encode()).hexdigest()

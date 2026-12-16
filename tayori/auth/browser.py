@@ -1,8 +1,8 @@
 from fastapi.responses import Response
 from urllib.parse import quote
-import frontend
+from ..web import views as frontend
 from contextlib import closing
-import mcp_oauth
+from . import oauth as mcp_oauth
 from urllib.parse import urlencode
 import os, secrets, hashlib, hmac, time, html, re
 from urllib.parse import parse_qs, urlsplit
@@ -16,8 +16,7 @@ page = frontend.page
 def enabled(name, default="false"):
     return os.getenv(name, default).lower() == "true"
 
-def digest(s):
-    return hashlib.sha256(s.encode()).hexdigest()
+from .security import digest
 
 def password_hash(password, salt):
     return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()

@@ -1,0 +1,46 @@
+"""The one MCP registry, preserving tool names, schemas and registration order."""
+from mcp.server.fastmcp import FastMCP
+from .instructions import INSTRUCTIONS
+from ..auth.participants import get_identity, list_participants
+from ..attachments.storage import delete_unattached_file
+from ..attachments.service import get_attachment_download_url, prepare_attachment_upload
+from ..attachments.tools import upload_attachment, upload_hosted_attachment, get_attachment, read_attachment_chunk
+from ..correspondence.service import (
+    create_request, create_multi_request, get_dispatch, list_requests,
+    get_request, accept_request, submit_response, acknowledge_response, list_attachments,
+)
+
+mcp = FastMCP("Tayori", stateless_http=True, json_response=True, instructions=INSTRUCTIONS)
+
+# Register existing functions explicitly; application services do not depend on the registry.
+for tool in (
+    get_identity,
+    list_participants,
+    upload_attachment,
+    upload_hosted_attachment,
+    get_attachment_download_url,
+    get_attachment,
+    read_attachment_chunk,
+    list_attachments,
+    delete_unattached_file,
+    create_request,
+    create_multi_request,
+    get_dispatch,
+    list_requests,
+    get_request,
+    accept_request,
+    submit_response,
+    acknowledge_response,
+    prepare_attachment_upload,
+):
+    mcp.tool()(tool)
+
+# FastMCP 1.12.4 does not expose descriptor metadata in its decorator.
+# Override the low-level list handler while preserving the normal tool registry.
+@mcp._mcp_server.list_tools()
+async def list_tools_with_file_metadata():
+    tools=await mcp.list_tools()
+    for tool in tools:
+        if tool.name=="upload_hosted_attachment":
+            tool.meta={"openai/fileParams":["file"]}
+    return tools

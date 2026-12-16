@@ -10,7 +10,8 @@ LABEL org.opencontainers.image.revision=${GIT_COMMIT}
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd -u 10001 bridge
 RUN mkdir /data && chown bridge:bridge /data
-COPY app.py browser_auth.py mcp_oauth.py frontend.py .
+COPY app.py .
+COPY tayori/ ./tayori/
 COPY --from=ui /ui/dist /app/ui-assets
 USER bridge
 EXPOSE 8000

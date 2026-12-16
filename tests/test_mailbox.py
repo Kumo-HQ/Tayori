@@ -4,81 +4,112 @@ import hashlib
 import json
 import os
 import tempfile
+import sqlite3
 from unittest.mock import patch
 from urllib.parse import urlsplit, parse_qs
 import httpx
 from fastapi.testclient import TestClient
-import app
+from app import app
+from tayori.core.identity import identity, workspace, participants
+from tayori.core.database import run
+from tayori.correspondence import service as mailbox
+from tayori.attachments import tools as attachment_tools
 
 class Mailbox(unittest.TestCase):
     def test_lifecycle(self):
-        app.identity.set("dot")
-        req = app.create_request("test", "instructions", "specialist", [{"type":"url","value":"https://example.com"}])
+        identity.set("dot")
+        req = mailbox.create_request("test", "instructions", "specialist", [{"type":"url","value":"https://example.com"}])
         rid = req["id"]
         self.assertEqual(req["refs"][0]["type"], "url")
         self.assertIs(req["expects_response"], True)
         with self.assertRaises(ValueError):
-            app.accept_request(rid)
-        app.identity.set("specialist")
-        app.accept_request(rid)
+            mailbox.accept_request(rid)
+        identity.set("specialist")
+        mailbox.accept_request(rid)
         with self.assertRaises(ValueError):
-            app.accept_request(rid)
-        app.submit_response(rid, "answer")
+            mailbox.accept_request(rid)
+        mailbox.submit_response(rid, "answer")
         with self.assertRaises(ValueError):
-            app.acknowledge_response(rid)
-        app.identity.set("dot")
-        self.assertEqual(app.get_request(rid)["response"], "answer")
-        self.assertIsNotNone(app.acknowledge_response(rid)["acknowledged"])
-        app.identity.set("unrelated")
+            mailbox.acknowledge_response(rid)
+        identity.set("dot")
+        self.assertEqual(mailbox.get_request(rid)["response"], "answer")
+        self.assertIsNotNone(mailbox.acknowledge_response(rid)["acknowledged"])
+        identity.set("unrelated")
         with self.assertRaises(ValueError):
-            app.get_request(rid)
+            mailbox.get_request(rid)
 
     def test_one_way_message(self):
-        app.identity.set("dot")
-        req=app.create_request("Daily summary", "FYI only", "specialist", expects_response=False)
+        identity.set("dot")
+        req=mailbox.create_request("Daily summary", "FYI only", "specialist", expects_response=False)
         rid=req["id"]
         self.assertIs(req["expects_response"], False)
         self.assertEqual(req["status"], "pending")
         with self.assertRaises(ValueError):
-            app.accept_request(rid)
-        app.identity.set("specialist")
-        self.assertIs(app.get_request(rid)["expects_response"], False)
-        delivered=app.accept_request(rid)
+            mailbox.accept_request(rid)
+        identity.set("specialist")
+        self.assertIs(mailbox.get_request(rid)["expects_response"], False)
+        delivered=mailbox.accept_request(rid)
         self.assertEqual(delivered["status"], "completed")
         self.assertIsNone(delivered["response"])
         self.assertIsNone(delivered["lease_until"])
         self.assertIsNotNone(delivered["completed"])
         with self.assertRaises(ValueError):
-            app.submit_response(rid,"unwanted reply")
+            mailbox.submit_response(rid,"unwanted reply")
         with self.assertRaises(ValueError):
-            app.accept_request(rid)
-        app.identity.set("dot")
-        self.assertEqual(app.get_request(rid)["status"], "completed")
+            mailbox.accept_request(rid)
+        identity.set("dot")
+        self.assertEqual(mailbox.get_request(rid)["status"], "completed")
         with self.assertRaises(ValueError):
-            app.acknowledge_response(rid)
+            mailbox.acknowledge_response(rid)
 
     def test_workspace_isolation(self):
         try:
             for owner in ("alice", "bob"):
                 for name in ("dot", "specialist"):
-                    app.run("INSERT INTO participants(owner,name,token_hash) VALUES (?,?,?)",(owner,name,owner+name))
-            app.workspace.set("alice")
-            app.identity.set("dot")
-            req=app.create_request("private","secret","specialist")
-            app.workspace.set("bob")
-            self.assertEqual(app.list_requests(),[])
+                    run("INSERT INTO participants(owner,name,token_hash) VALUES (?,?,?)",(owner,name,owner+name))
+            workspace.set("alice")
+            identity.set("dot")
+            req=mailbox.create_request("private","secret","specialist")
+            workspace.set("bob")
+            self.assertEqual(mailbox.list_requests(),[])
             with self.assertRaises(ValueError):
-                app.get_request(req["id"])
-            app.identity.set("specialist")
+                mailbox.get_request(req["id"])
+            identity.set("specialist")
             with self.assertRaises(ValueError):
-                app.accept_request(req["id"])
+                mailbox.accept_request(req["id"])
             with self.assertRaises(ValueError):
-                app.submit_response(req["id"],"wrong")
-            app.identity.set("dot")
+                mailbox.submit_response(req["id"],"wrong")
+            identity.set("dot")
             with self.assertRaises(ValueError):
-                app.acknowledge_response(req["id"])
+                mailbox.acknowledge_response(req["id"])
         finally:
-            app.workspace.set("legacy")
+            workspace.set("legacy")
+
+class LegacyMigration(unittest.TestCase):
+    def test_existing_database_survives_startup(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "DATABASE_PATH": os.path.join(temp, "legacy.db")
+        }):
+            with sqlite3.connect(os.environ["DATABASE_PATH"]) as conn:
+                conn.execute("""CREATE TABLE requests(
+                    id text PRIMARY KEY, creator text NOT NULL, assignee text NOT NULL,
+                    title text NOT NULL, instructions text NOT NULL, refs text NOT NULL,
+                    status text NOT NULL DEFAULT 'pending', created text NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    lease_until text, response text, response_refs text, completed text, acknowledged text)""")
+                conn.execute("INSERT INTO requests(id,creator,assignee,title,instructions,refs) VALUES (?,?,?,?,?,?)",
+                             ("historical", "dot", "specialist", "legacy title", "legacy content", "[]"))
+            # Run the production initializer twice against a pre-workspace database.
+            from tayori.application import init_browser
+            from tayori.core.migrations import initialize_database
+            initialize_database(init_browser)
+            initialize_database(init_browser)
+            row=run("SELECT * FROM requests WHERE id=?", ("historical",), True)
+            self.assertEqual(row["workspace"], "legacy")
+            self.assertIs(row["expects_response"], True)
+            self.assertEqual(row["instructions"], "legacy content")
+            self.assertEqual(row["status"], "pending")
+            self.assertIsNone(row["dispatch_id"])
+
 
 class NativeAttachment(unittest.TestCase):
     def test_native_file_protocol(self):
@@ -93,7 +124,7 @@ class NativeAttachment(unittest.TestCase):
             "DATABASE_PATH": os.path.join(temp, "native.db"),
             "HOSTED_FILE_DOMAINS": "oaiusercontent.com,openai.com",
             "PUBLIC_URL": "https://tayori.example",
-        }), patch.dict(app.participants, {"native-test": token, "native-reader": token+"-reader", "native-stranger": token+"-stranger"}), TestClient(app.app) as client:
+        }), patch.dict(participants, {"native-test": token, "native-reader": token+"-reader", "native-stranger": token+"-stranger"}), TestClient(app) as client:
             def rpc(method, params, caller=token):
                 response = client.post("/mcp", headers={**headers, "Authorization": f"Bearer {caller}"}, json={
                     "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
@@ -104,6 +135,15 @@ class NativeAttachment(unittest.TestCase):
                 return message["result"]
 
             tools = {t["name"]: t for t in rpc("tools/list", {})["tools"]}
+            self.assertEqual(list(tools), [
+                "get_identity", "list_participants", "upload_attachment",
+                "upload_hosted_attachment", "get_attachment_download_url", "get_attachment",
+                "read_attachment_chunk", "list_attachments", "delete_unattached_file",
+                "create_request", "create_multi_request", "get_dispatch", "list_requests",
+                "get_request", "accept_request", "submit_response", "acknowledge_response",
+                "prepare_attachment_upload",
+            ])
+
             for tool_name in ("create_request", "create_multi_request"):
                 expected=tools[tool_name]["inputSchema"]["properties"]["expects_response"]
                 self.assertEqual(expected["type"], "boolean")
@@ -131,7 +171,7 @@ class NativeAttachment(unittest.TestCase):
                 self.assertEqual(str(request.url), file["download_url"])
                 return httpx.Response(200, content=png, headers={"content-type": "image/png"})
             real_client = httpx.AsyncClient
-            with patch.object(app.httpx, "AsyncClient",
+            with patch.object(attachment_tools.httpx, "AsyncClient",
                               side_effect=lambda **kw: real_client(transport=httpx.MockTransport(download), **kw)):
                 result = rpc("tools/call", {"name": "upload_hosted_attachment", "arguments": {"file": file}})
                 self.assertFalse(result.get("isError", False), result)
@@ -202,19 +242,19 @@ class NativeAttachment(unittest.TestCase):
 
             # A similarly named participant in a different workspace cannot mint a link.
             foreign = "test-foreign-token-1234567890123456"
-            app.run("INSERT INTO participants(owner,name,token_hash) VALUES(?,?,?)",
+            run("INSERT INTO participants(owner,name,token_hash) VALUES(?,?,?)",
                     ("other-owner", "native-reader", hashlib.sha256(foreign.encode()).hexdigest()))
             self.assertTrue(call("get_attachment_download_url", args, foreign)["isError"])
 
             # Expiry and removal of the correspondence invalidate issued links.
             digest = hashlib.sha256(parse_qs(url.query)["token"][0].encode()).hexdigest()
-            app.run("UPDATE attachment_downloads SET expires=unixepoch()-1 WHERE token_hash=?", (digest,))
+            run("UPDATE attachment_downloads SET expires=unixepoch()-1 WHERE token_hash=?", (digest,))
             self.assertEqual(client.get(path).status_code, 404)
             fresh = success("get_attachment_download_url", args, token+"-reader")
             fresh_url = urlsplit(fresh["download_url"])
             fresh_path = fresh_url.path + "?" + fresh_url.query
             self.assertEqual(client.get(fresh_path).status_code, 200)
-            app.run("DELETE FROM request_attachments WHERE request_id=?", (request["id"],))
+            run("DELETE FROM request_attachments WHERE request_id=?", (request["id"],))
             self.assertEqual(client.get(fresh_path).status_code, 404)
             self.assertTrue(call("get_attachment_download_url", args, token+"-reader")["isError"])
 

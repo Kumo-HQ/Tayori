@@ -128,6 +128,8 @@ For example, a Muse widget could show the current status of a Gitea pull request
 
 *This is a roadmap direction, not a shipped integration.*
 
+See the [backend architecture](docs/architecture.md) for the current module boundaries.
+
 See the [MCP Hub technical design (RFC 001)](docs/mcp-hub-design.md) for the proposed architecture, permissions model, API, and initial implementation milestones.
 
 ## Project status
