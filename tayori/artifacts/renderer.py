@@ -10,6 +10,22 @@ DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea t
 ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value".split())
 IMAGE = re.compile(r"data:image/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+\Z")
 
+def safe_css(css):
+    """Conservative resource-free CSS subset. Reject, rather than rewrite, suspicious blocks.
+
+    CSS escapes and comments can obfuscate URL-bearing functions. CSP remains
+    the independent browser-side backstop. Raster images use the img element.
+    """
+    if "<" in css or "\\" in css:
+        return False
+    # Strip comments and whitespace only for inspection; preserve original styling.
+    normalized=re.sub(r"/\*.*?\*/","",css,flags=re.S).lower()
+    compact=re.sub(r"\s+","",normalized)
+    if any(term in compact for term in ("url(", "image-set(", "image(", "src(")):
+        return False
+    allowed={"media","supports","container","keyframes","-webkit-keyframes","layer","starting-style","property"}
+    return all(at in allowed for at in re.findall(r"@([a-z-]+)",normalized))
+
 class Template(HTMLParser):
     """Reconstruct only allowed HTML; attributes are escaped and URLs prohibited."""
     def __init__(self):
@@ -36,7 +52,7 @@ class Template(HTMLParser):
         if tag not in ALLOWED: return
         safe={}
         for k,v in attrs:
-            if k in ATTR and v is not None: safe[k]=v
+            if k in ATTR and v is not None and (k!="style" or safe_css(v)): safe[k]=v
             elif tag=="img" and k=="src" and v and IMAGE.fullmatch(v): safe[k]=v
         if tag=="img" and "src" not in safe: return
         self.output.append("<"+tag+"".join(" "+k+'="'+html.escape(v,quote=True)+'"' for k,v in safe.items())+">")
@@ -55,7 +71,7 @@ class Template(HTMLParser):
                 self.in_style=False
                 css="".join(self.css)
                 # Never emit a raw HTML delimiter inside the style element.
-                if "<" not in css: self.styles.append(css)
+                if safe_css(css): self.styles.append(css)
             return
         if tag in self.stack:
             while self.stack:

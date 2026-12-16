@@ -115,6 +115,11 @@ class Artifacts(unittest.TestCase):
         self.assertIn('data-tayori-text="metrics.cpu"',doc)
         self.assertIn("connect-src &#x27;none&#x27;",doc)
         self.assertEqual(doc.count("<script "),1)
+        css=renderer.document(r'<style>@media(max-width:600px){p{color:red}}</style><style>p{background:u\72l(https://evil.test/x)}</style><p style="background:image-set(&quot;https://evil.test/y&quot; 1x)">test</p>')
+        self.assertIn("@media(max-width:600px)",css)
+        self.assertNotIn("evil.test",css)
+        self.assertFalse(renderer.safe_css("@import /*comment*/ 'https://evil.test/x';"))
+        self.assertFalse(renderer.safe_css("background:u/**/rl(https://evil.test/x)"))
 
     def test_web_refresh(self):
         self.propose()

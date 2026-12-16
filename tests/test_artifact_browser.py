@@ -47,8 +47,8 @@ class LiveBrowser(unittest.TestCase):
                 source='''<style>
                 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
                 .card{padding:20px;border:1px solid #7891aa55;border-radius:14px;background:#7891aa12}
-                .metric{font-size:36px;font-weight:700}.remote{background-image:url("https://blocked.invalid/pixel")}
-                </style><h1>Home lab</h1><div class="cards"><section class="card"><h2>CPU usage</h2>
+                 .metric{font-size:36px;font-weight:700}
+                </style><style>.remote{background-image:url("https://blocked.invalid/pixel")}</style><h1>Home lab</h1><div class="cards"><section class="card"><h2>CPU usage</h2>
                 <span class="metric" id="cpu" data-tayori-text="metrics.cpu"></span>%
                 <progress data-tayori-value="metrics.cpu" max="100"></progress><p id="label" data-tayori-text="metrics.label"></p></section>
                 <section class="card"><h2>Recent events</h2><ul id="events" data-tayori-repeat="events.items"><template><li data-tayori-text="item.title"></li></template></ul></section></div>
@@ -76,6 +76,7 @@ class LiveBrowser(unittest.TestCase):
                             screen.goto(f"http://127.0.0.1:{port}/dashboard/artifact/{a}")
                             frame=screen.frame_locator("#artifact-frame")
                             expect(frame.locator("#cpu")).to_have_text("23",timeout=10000)
+                            expect(frame.locator("#cpu")).to_have_css("font-size","36px")
                             expect(frame.locator("#events li")).to_have_text("First event")
                             expect(frame.locator("#label")).to_have_text("<img src=x onerror=alert(1)>")
                             self.assertEqual(frame.locator("#label img").count(),0)
