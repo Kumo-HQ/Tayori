@@ -1,0 +1,49 @@
+"""Shared ACLs and initial data/artifact persistence (additive migration)."""
+
+def initialize(c):
+    sql = """
+        CREATE TABLE IF NOT EXISTS shared_resources (
+            id TEXT PRIMARY KEY, workspace TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('hub','channel','artifact')),
+            owner TEXT, title TEXT NOT NULL, mode TEXT, hub_id TEXT,
+            version INTEGER NOT NULL DEFAULT 0,
+            created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS shared_resources_workspace ON shared_resources(workspace,kind,id);
+        CREATE TABLE IF NOT EXISTS shared_grants (
+            resource_id TEXT NOT NULL, participant TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('viewer','contributor','editor','blocked')),
+            admin_managed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(resource_id,participant)
+        );
+        CREATE TABLE IF NOT EXISTS shared_activity (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, resource_id TEXT NOT NULL,
+            actor TEXT NOT NULL, actor_kind TEXT NOT NULL, action TEXT NOT NULL,
+            detail TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS shared_activity_resource ON shared_activity(resource_id,seq);
+        CREATE TABLE IF NOT EXISTS shared_versions (
+            resource_id TEXT NOT NULL, version INTEGER NOT NULL,
+            author TEXT NOT NULL, value TEXT NOT NULL,
+            created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(resource_id,version)
+        );
+        CREATE TABLE IF NOT EXISTS shared_records (
+            resource_id TEXT NOT NULL, producer_id TEXT NOT NULL, producer TEXT NOT NULL, source_key TEXT NOT NULL,
+            value TEXT NOT NULL, version INTEGER NOT NULL,
+            PRIMARY KEY(resource_id,producer_id,source_key)
+        );
+        CREATE INDEX IF NOT EXISTS shared_records_cursor ON shared_records(resource_id,version,producer,source_key);
+        CREATE TABLE IF NOT EXISTS shared_producer_ids (
+            workspace TEXT NOT NULL, participant TEXT NOT NULL, id TEXT NOT NULL UNIQUE,
+            PRIMARY KEY(workspace,participant)
+        );
+        CREATE TABLE IF NOT EXISTS shared_operations (
+            resource_id TEXT NOT NULL, actor TEXT NOT NULL, operation_key TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, version INTEGER NOT NULL,
+            PRIMARY KEY(resource_id,actor,operation_key)
+        );
+    """
+    for statement in sql.split(";"):
+        if statement.strip():
+            c.execute(statement)

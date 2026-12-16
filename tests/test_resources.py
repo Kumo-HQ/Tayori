@@ -1,0 +1,124 @@
+"""Shared resource access, data and source revision regression tests."""
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+from tayori.core.database import run
+from tayori.core.identity import identity, workspace
+from tayori.core.migrations import initialize_database
+from tayori.resources import service as s
+
+class SharedResources(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        env=patch.dict(os.environ,{"DATABASE_PATH":os.path.join(temp.name,"test.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        initialize_database(lambda c:None)
+        initialize_database(lambda c:None)
+        for scope in ("alice","bob"):
+            for name in ("creator","reader","writer"):
+                run("INSERT INTO participants(owner,name) VALUES (?,?)",(scope,name))
+        self.addCleanup(workspace.reset,workspace.set("alice"))
+        self.addCleanup(identity.reset,identity.set("creator"))
+
+    def test_roles_isolation_and_user_override(self):
+        hub=s.create_hub("Lab")
+        ch=s.create_channel("Metrics",hub_id=hub["id"])["id"]
+        self.assertEqual(s.list_permissions(ch)["owner"],"creator")
+        s.grant_access(hub["id"],"reader","editor")
+        identity.set("reader")
+        self.assertEqual([r["id"] for r in s.list_resources()], [hub["id"]])
+        with self.assertRaises(ValueError): s.get_channel(ch)
+        child=s.create_channel("Reader's channel",hub_id=hub["id"])
+        self.assertEqual(child["owner"],"reader")
+        identity.set("creator")
+        s.grant_access(ch,"reader","viewer")
+        identity.set("reader")
+        self.assertIsNone(s.get_channel(ch)["revision"])
+        with self.assertRaises(ValueError): s.publish_channel(ch,{"cpu":45},0)
+        with self.assertRaises(ValueError): s.grant_access(ch,"writer","editor")
+        workspace.set("bob")
+        self.assertEqual(s.list_resources(),[])
+        with self.assertRaises(ValueError): s.get_channel(ch)
+        workspace.set("alice")
+        identity.set("creator")
+        s.admin_change("alice",ch,"reader","revoke")
+        with self.assertRaises(ValueError): s.grant_access(ch,"reader","editor")
+        with self.assertRaises(ValueError): s.transfer_ownership(ch,"reader")
+        identity.set("reader")
+        with self.assertRaises(ValueError): s.get_channel(ch)
+        s.admin_change("alice",ch,"reader","grant","contributor")
+        self.assertEqual(s.publish_channel(ch,{"cpu":45},0)["version"],1)
+        with self.assertRaises(ValueError): s.publish_channel(ch,{},0)
+        self.assertEqual(s.get_channel(ch,1)["revision"]["value"],{"cpu":45})
+
+    def test_artifact_and_orphan(self):
+        rid=s.create_artifact("<script>test</script>")["id"]
+        s.update_artifact(rid,"<h1>Home</h1>",0)
+        s.grant_access(rid,"writer","contributor")
+        identity.set("writer")
+        with self.assertRaises(ValueError): s.update_artifact(rid,"<h2>Wrong</h2>",1)
+        identity.set("creator")
+        s.grant_access(rid,"writer","editor")
+        identity.set("writer")
+        s.update_artifact(rid,"<script>never execute</script>",1)
+        with self.assertRaises(ValueError): s.update_artifact(rid,"old",1)
+        self.assertEqual(s.get_artifact(rid,1)["revision"]["value"],"<h1>Home</h1>")
+        identity.set("creator")
+        s.transfer_ownership(rid,"writer")
+        with self.assertRaises(ValueError): s.get_artifact(rid)
+        identity.set("writer")
+        self.assertEqual(s.list_permissions(rid)["owner"],"writer")
+        with s.transaction(True) as c:
+            s.remove_participant(c,"alice","writer")
+            c.execute("DELETE FROM participants WHERE owner='alice' AND name='writer'")
+            c.execute("INSERT INTO participants(owner,name) VALUES ('alice','writer')")
+        with self.assertRaises(ValueError): s.get_artifact(rid)
+        self.assertIsNone(s.admin_resources("alice")[0]["resource"]["owner"])
+        s.admin_change("alice",rid,"reader","transfer")
+        identity.set("reader")
+        self.assertEqual(s.get_artifact(rid)["version"],2)
+        self.assertTrue(any(x["action"]=="owner_removed" for x in s.list_activity(rid)))
+        s.admin_change("alice",rid,"reader","revoke")
+        with self.assertRaises(ValueError): s.get_artifact(rid)
+        self.assertIsNone(s.admin_resources("alice")[0]["resource"]["owner"])
+
+    def test_collection(self):
+        rid=s.create_channel("Events","collection")["id"]
+        s.grant_access(rid,"writer","contributor")
+        s.publish_channel_records(rid,{"a":{"title":"One"},"b":{"title":"Two"}},"batch1")
+        self.assertTrue(s.publish_channel_records(rid,{"b":{"title":"Two"},"a":{"title":"One"}},"batch1")["replayed"])
+        with self.assertRaises(ValueError): s.publish_channel_records(rid,{"a":42},"batch1")
+        identity.set("writer")
+        s.publish_channel_records(rid,{"a":{"title":"Other producer"}},"batch1")
+        first=s.list_channel_records(rid,limit=1)
+        second=s.list_channel_records(rid,after=first["next_cursor"])
+        self.assertTrue(first["has_more"])
+        self.assertFalse(second["has_more"])
+        self.assertEqual(len(second["records"]),2)
+        self.assertEqual({x["producer"] for x in second["records"]},{"creator","writer"})
+        identity.set("creator")
+        s.publish_channel_records(rid,{"a":{"title":"Updated"}},"batch2")
+        delta=s.list_channel_records(rid,second["next_cursor"])
+        self.assertEqual(len(delta["records"]),1)
+        self.assertEqual(delta["records"][0]["value"],{"title":"Updated"})
+        s.revoke_access(rid,"writer")
+        identity.set("writer")
+        with self.assertRaises(ValueError): s.list_channel_records(rid)
+        # Re-registering a deleted participant name cannot overwrite its old record.
+        with s.transaction(True) as c:
+            s.remove_participant(c,"alice","writer")
+            c.execute("DELETE FROM participants WHERE owner='alice' AND name='writer'")
+            c.execute("INSERT INTO participants(owner,name) VALUES ('alice','writer')")
+        identity.set("creator")
+        s.grant_access(rid,"writer","contributor")
+        identity.set("writer")
+        s.publish_channel_records(rid,{"a":{"title":"New identity"}},"batch1")
+        rows=s.list_channel_records(rid)["records"]
+        self.assertEqual(len(rows),4)
+        self.assertEqual(len({x["producer_id"] for x in rows if x["producer"]=="writer"}),2)
+
+if __name__=="__main__":
+    unittest.main()

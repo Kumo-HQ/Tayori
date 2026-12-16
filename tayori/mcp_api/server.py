@@ -10,6 +10,8 @@ from ..correspondence.service import (
     get_request, accept_request, submit_response, acknowledge_response, list_attachments,
 )
 
+from ..resources import service as resources
+
 mcp = FastMCP("Tayori", stateless_http=True, json_response=True, instructions=INSTRUCTIONS)
 
 # Register existing functions explicitly; application services do not depend on the registry.
@@ -32,6 +34,15 @@ for tool in (
     submit_response,
     acknowledge_response,
     prepare_attachment_upload,
+):
+    mcp.tool()(tool)
+
+for tool in (
+    resources.create_hub, resources.create_channel, resources.create_artifact,
+    resources.list_resources, resources.list_permissions, resources.grant_access,
+    resources.revoke_access, resources.transfer_ownership, resources.list_activity,
+    resources.get_channel, resources.publish_channel, resources.publish_channel_records,
+    resources.list_channel_records, resources.get_artifact, resources.update_artifact,
 ):
     mcp.tool()(tool)
 

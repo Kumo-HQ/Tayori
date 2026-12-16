@@ -142,6 +142,10 @@ class NativeAttachment(unittest.TestCase):
                 "create_request", "create_multi_request", "get_dispatch", "list_requests",
                 "get_request", "accept_request", "submit_response", "acknowledge_response",
                 "prepare_attachment_upload",
+                "create_hub", "create_channel", "create_artifact", "list_resources",
+                "list_permissions", "grant_access", "revoke_access", "transfer_ownership",
+                "list_activity", "get_channel", "publish_channel", "publish_channel_records",
+                "list_channel_records", "get_artifact", "update_artifact",
             ])
 
             for tool_name in ("create_request", "create_multi_request"):
@@ -198,6 +202,22 @@ class NativeAttachment(unittest.TestCase):
                 result = call(name, arguments, caller)
                 self.assertFalse(result.get("isError", False), result)
                 return json.loads(result["content"][0]["text"])
+
+            # Actual MCP call authorization on the same transport and registered identities.
+            hub=success("create_hub",{"title":"Private hub"})
+            channel=success("create_channel",{"title":"Metrics","hub_id":hub["id"]})
+            args_channel={"channel_id":channel["id"]}
+            target={"resource_id":channel["id"],"participant":"native-reader"}
+            self.assertTrue(call("get_channel",args_channel,token+"-reader")["isError"])
+            success("grant_access",target|{"role":"viewer"})
+            success("get_channel",args_channel,token+"-reader")
+            self.assertTrue(call("publish_channel",args_channel|{"value":{"n":1},"expected_version":0},token+"-reader")["isError"])
+            success("grant_access",target|{"role":"contributor"})
+            success("publish_channel",args_channel|{"value":{"n":1},"expected_version":0},token+"-reader")
+            self.assertEqual(success("get_channel",args_channel)["revision"]["value"],{"n":1})
+            self.assertTrue(call("grant_access",target|{"role":"editor"},token+"-reader")["isError"])
+            success("revoke_access",target)
+            self.assertTrue(call("get_channel",args_channel,token+"-reader")["isError"])
 
             aid = meta["id"]
             args = {"attachment_id": aid}
@@ -268,6 +288,38 @@ class NativeAttachment(unittest.TestCase):
             self.assertTrue(response.headers["content-disposition"].startswith("attachment;"))
             success("delete_unattached_file", {"attachment_id": html["id"]})
             self.assertEqual(client.get(html_url.path + "?" + html_url.query).status_code, 404)
+
+
+class ResourceBrowser(unittest.TestCase):
+    def test_resource_admin(self):
+        from tayori.auth.security import digest
+        from tayori.resources import service as resources
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "DATABASE_PATH":os.path.join(temp,"admin.db")
+        }), TestClient(app) as client:
+            run("INSERT INTO users(id,email) VALUES (?,?)",("resource-user","resource@example.com"))
+            run("INSERT INTO sessions(token,user_id,expires) VALUES (?,?,unixepoch()+3600)",(digest("session"),"resource-user"))
+            run("INSERT INTO participants(owner,name,display_name) VALUES (?,?,?)",("resource-user","creator","Creator"))
+            run("INSERT INTO participants(owner,name) VALUES (?,?)",("resource-user","reader"))
+            with patch.dict(os.environ,{}):
+                ctx=workspace.set("resource-user")
+                who=identity.set("creator")
+                try:
+                    rid=resources.create_artifact("<script>not executable</script>")["id"]
+                finally:
+                    identity.reset(who)
+                    workspace.reset(ctx)
+            payload={"resource_id":rid,"participant":"reader","action":"grant","role":"editor"}
+            self.assertEqual(client.post("/dashboard/resource-access",data=payload,headers={"Origin":os.getenv("PUBLIC_URL","http://localhost:8000").rstrip("/")}).status_code,401)
+            client.cookies.set("bridge_session","session")
+            self.assertEqual(client.post("/dashboard/resource-access",data=payload,headers={"Origin":"https://other.example"}).status_code,403)
+            self.assertEqual(client.post("/dashboard/resource-access",data=payload,headers={"Origin":os.getenv("PUBLIC_URL","http://localhost:8000").rstrip("/")},follow_redirects=False).status_code,303)
+            page=client.get("/dashboard/artifacts")
+            self.assertEqual(page.status_code,200)
+            self.assertIn("&lt;script&gt;not executable&lt;/script&gt;",page.text)
+            self.assertIn("User managed",page.text)
+            self.assertNotIn("<script>not executable</script>",page.text)
+            self.assertEqual(client.get("/dashboard/resource-activity/"+rid).status_code,200)
 
 if __name__ == "__main__":
     unittest.main()

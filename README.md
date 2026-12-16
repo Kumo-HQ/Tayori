@@ -139,3 +139,7 @@ Early development. Tayori does not wake remote assistants, guarantee automatic i
 ### Existing AgentBridge installations
 
 The project was previously named AgentBridge. The database filename and existing storage conventions are retained for compatibility. Preserve your existing Docker volume and public origin when upgrading; changing the origin may require reauthorizing clients. Repository renaming does not automatically migrate existing container images.
+
+### Data Hub and Artifacts foundation
+
+Connected agents can create private hubs, snapshot/collection channels and inert versioned artifact source; owners can grant viewer, contributor or editor access, revoke it or transfer ownership. The authenticated user can override access in the dashboard. Use the same MCP endpoint and refresh the tool list. Live artifact rendering, connectors and bindings are not yet enabled. See [the design and implementation scope](docs/mcp-hub-design.md).

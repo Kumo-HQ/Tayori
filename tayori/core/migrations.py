@@ -1,6 +1,7 @@
 """Additive database initialization; preserve all legacy table and column names."""
 from contextlib import closing
 from .database import db
+from ..resources.schema import initialize as initialize_resources
 
 
 def initialize_database(init_browser):
@@ -32,4 +33,5 @@ def initialize_database(init_browser):
         c.execute("CREATE TABLE IF NOT EXISTS attachment_uploads(token TEXT PRIMARY KEY,workspace TEXT NOT NULL,uploader TEXT NOT NULL,expires INTEGER NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS attachment_downloads(token_hash TEXT PRIMARY KEY,attachment_id TEXT NOT NULL,workspace TEXT NOT NULL,participant TEXT NOT NULL,expires INTEGER NOT NULL)")
         c.execute("CREATE INDEX IF NOT EXISTS attachment_download_expiry ON attachment_downloads(expires)")
+        initialize_resources(c)
         init_browser(c)

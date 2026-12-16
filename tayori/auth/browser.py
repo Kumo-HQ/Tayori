@@ -1,6 +1,8 @@
 from fastapi.responses import Response
 from urllib.parse import quote
 from ..web import views as frontend
+from ..web import resources as resource_views
+from ..resources import service as resources
 from contextlib import closing
 from . import oauth as mcp_oauth
 from urllib.parse import urlencode
@@ -96,7 +98,7 @@ def install(app, run, db):
     @app.get("/dashboard",response_class=HTMLResponse)
     @app.get("/dashboard/{tab}",response_class=HTMLResponse)
     def dashboard(request:Request, tab: str = "overview"):
-        if tab not in ("overview","correspondence","participants","settings"): raise HTTPException(404)
+        if tab not in ("overview","correspondence","participants","data-hub","artifacts","settings"): raise HTTPException(404)
         user=current(request)
         if not user: return RedirectResponse("/login",303)
         rows=run("SELECT name, provider, display_name, (token_hash IS NOT NULL OR EXISTS (SELECT 1 FROM oauth_tokens WHERE owner=participants.owner AND participant=participants.name AND expires>unixepoch()) OR EXISTS (SELECT 1 FROM oauth_refresh WHERE owner=participants.owner AND participant=participants.name AND expires>unixepoch())) AS active FROM participants WHERE owner=? ORDER BY name",(user["id"],))
@@ -105,7 +107,31 @@ def install(app, run, db):
         for row in requests:
             row['attachments']=run('SELECT a.id,a.filename,a.mime_type,a.size,l.direction FROM attachments a JOIN request_attachments l ON a.id=l.attachment_id WHERE l.request_id=? AND a.workspace=?',(row['id'],user['id']))
         items=frontend.participant_items(rows)
-        return frontend.dashboard(user,rows,requests,public,items)
+        return frontend.dashboard(user,rows,requests,public,items,resources.admin_resources(user["id"]))
+
+    @app.post("/dashboard/resource-access")
+    async def manage_resource_access(request:Request):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        data=parse_qs((await request.body()).decode())
+        try:
+            result=resources.admin_change(user["id"],data.get("resource_id",[""])[0],
+                data.get("participant",[""])[0],data.get("action",[""])[0],data.get("role",[""])[0])
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from exc
+        row=run("SELECT kind FROM shared_resources WHERE workspace=? AND id=?",(user["id"],result["resource_id"]),True)
+        return RedirectResponse("/dashboard/artifacts" if row["kind"]=="artifact" else "/dashboard/data-hub",303)
+
+    @app.get("/dashboard/resource-activity/{rid}")
+    def resource_activity(request:Request,rid:str):
+        user=current(request)
+        if not user: raise HTTPException(401)
+        with resources.transaction() as c:
+            try: row=resources.resource(c,user["id"],rid)
+            except ValueError as exc: raise HTTPException(404,"Resource not available") from exc
+            events=[dict(x) for x in c.execute("SELECT * FROM shared_activity WHERE resource_id=? ORDER BY seq DESC LIMIT 50",(rid,))]
+        return page(resource_views.activity_page(row,events),headers={"Cache-Control":"no-store"})
 
     @app.get("/dashboard/upload/{token}")
     def upload_page(request:Request,token:str):
@@ -188,6 +214,7 @@ def install(app, run, db):
                 for table in ("oauth_tokens","oauth_refresh","oauth_codes"):
                     c.execute("DELETE FROM "+table+" WHERE owner=? AND participant=?",(user["id"],name))
                 if action=="remove":
+                    resources.remove_participant(c,user["id"],name)
                     c.execute("DELETE FROM participants WHERE owner=? AND name=?",(user["id"],name))
             return RedirectResponse("/dashboard",303)
         if action!="issue": raise HTTPException(400)
