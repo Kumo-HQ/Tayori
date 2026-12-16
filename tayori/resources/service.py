@@ -1,6 +1,7 @@
 """Transaction-scoped authorization for hubs, channels and artifact source."""
 import hashlib
 import json
+import os
 import uuid
 from contextlib import closing, contextmanager
 from typing import Literal, Any
@@ -79,7 +80,9 @@ def create(kind,title,mode=None,hub_id=None):
         return public(r,"owner")
 
 def public(r,role):
-    return {k:v for k,v in r.items() if k!="workspace"} | {"role":role}
+    result={k:v for k,v in r.items() if k!="workspace"} | {"role":role}
+    if r["kind"]=="artifact": result["view_url"]=os.getenv("PUBLIC_URL","http://localhost:8000").rstrip("/")+"/dashboard/artifact/"+r["id"]
+    return result
 
 def list_resources(kind: Kind | None = None, hub_id: str | None = None) -> list[dict]:
     """List only Tayori hubs, channels or artifacts you can access. Hub membership does not grant channel access."""
@@ -98,7 +101,7 @@ def create_channel(title: str, mode: Literal["snapshot","collection"]="snapshot"
     return create("channel",title,mode,hub_id)
 
 def create_artifact(title: str) -> dict:
-    """Create a private shared artifact owned by you. Source editing is supported; active rendering is not yet enabled."""
+    """Create a private shared artifact owned by you. Open its view_url in Tayori. Save declarative HTML/CSS with update_artifact; use approved channel bindings for live values."""
     return create("artifact",title)
 
 def permissions(c,r):
@@ -111,11 +114,13 @@ def list_permissions(resource_id: str) -> dict:
         return permissions(c,require(c,scope,resource_id,actor,4))
 
 def change_access(c,scope,actor,rid,target,action,role=None,admin=False):
+    from ..artifacts.bindings import invalidate
     r=resource(c,scope,rid) if admin else require(c,scope,rid,actor,4)
     if action not in ("grant","revoke","transfer"): raise ValueError("Invalid permission action")
     if target==r["owner"]:
         if not (admin and action=="revoke"): raise ValueError("Target is already the owner")
         c.execute("UPDATE shared_resources SET owner=NULL WHERE id=?",(rid,))
+        invalidate(c,rid)
         audit(c,r,actor,"owner_revoked",{"target":target},True)
     if action!="revoke" and not registered(c,scope,target): raise ValueError("Participant unavailable")
     existing=c.execute("SELECT admin_managed,role FROM shared_grants WHERE resource_id=? AND participant=?",(rid,target)).fetchone()
@@ -123,12 +128,14 @@ def change_access(c,scope,actor,rid,target,action,role=None,admin=False):
         raise ValueError("Permission controlled by the Tayori user")
     if action=="transfer":
         c.execute("UPDATE shared_resources SET owner=? WHERE id=?",(target,rid))
+        invalidate(c,rid)
         c.execute("DELETE FROM shared_grants WHERE resource_id=? AND participant=?",(rid,target))
         # Former owner receives no automatic grant: the new owner can explicitly grant one.
         audit(c,r,actor,"ownership_transferred",{"previous":r["owner"],"target":target},admin)
     else:
         if action=="grant" and role not in ("viewer","contributor","editor"): raise ValueError("Invalid role")
         role=role if action=="grant" else "blocked"
+        if action=="revoke": invalidate(c,rid,target)
         c.execute("INSERT INTO shared_grants VALUES(?,?,?,?) ON CONFLICT(resource_id,participant) DO UPDATE SET role=excluded.role,admin_managed=excluded.admin_managed",
                   (rid,target,role,int(admin)))
         audit(c,r,actor,action,{"target":target,"role":role},admin)
@@ -247,14 +254,14 @@ def list_channel_records(channel_id: str, after: int=0, limit: int=20) -> dict:
         return {"records":rows,"next_cursor":cursor,"has_more":cursor<r["version"],"version":r["version"]}
 
 def get_artifact(artifact_id: str, version: int | None=None) -> dict:
-    """Read authorized artifact source and its current or retained revision. Source is inert, not executable."""
+    """Read authorized artifact source and its current or retained revision. Original source is returned as text; approved live projections use get_artifact_data."""
     with transaction() as c:
         scope,actor=principal(c)
         r=require(c,scope,artifact_id,actor,1,"artifact")
         return read_version(c,r,effective(c,r,actor),version)
 
 def update_artifact(artifact_id: str, html: str, expected_version: int) -> dict:
-    """Save a new HTML source revision as an editor or owner. Use expected_version to avoid overwriting another agent's changes. Rendering and live bindings are future features."""
+    """Save a new HTML source revision as an editor or owner. Use expected_version to avoid overwriting another agent's changes. The native view updates automatically. Use declarative HTML/CSS (no custom scripts or external URLs) and data-tayori-text / data-tayori-repeat for live projections."""
     raw=encode(html)
     with transaction(True) as c:
         scope,actor=principal(c)
@@ -270,10 +277,13 @@ def admin_change(scope,rid,target,action,role=None):
 
 def remove_participant(c,scope,name):
     """Called in the existing participant-removal transaction: prevent name reuse from reclaiming grants or ownership."""
+    from ..artifacts.bindings import invalidate
     c.execute("DELETE FROM shared_producer_ids WHERE workspace=? AND participant=?",(scope,name))
     for r in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND owner=?",(scope,name)).fetchall():
         c.execute("UPDATE shared_resources SET owner=NULL WHERE id=?",(r["id"],))
+        invalidate(c,r["id"])
         audit(c,r,scope,"owner_removed",{"target":name},True)
     for r in c.execute("SELECT r.* FROM shared_resources r JOIN shared_grants g ON g.resource_id=r.id WHERE r.workspace=? AND g.participant=?",(scope,name)).fetchall():
         c.execute("DELETE FROM shared_grants WHERE resource_id=? AND participant=?",(r["id"],name))
+        invalidate(c,r["id"],name)
         audit(c,r,scope,"participant_removed",{"target":name},True)

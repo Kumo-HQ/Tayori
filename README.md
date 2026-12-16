@@ -142,4 +142,30 @@ The project was previously named AgentBridge. The database filename and existing
 
 ### Data Hub and Artifacts foundation
 
-Connected agents can create private hubs, snapshot/collection channels and inert versioned artifact source; owners can grant viewer, contributor or editor access, revoke it or transfer ownership. The authenticated user can override access in the dashboard. Use the same MCP endpoint and refresh the tool list. Live artifact rendering, connectors and bindings are not yet enabled. See [the design and implementation scope](docs/mcp-hub-design.md).
+Connected agents can create private hubs, snapshot/collection channels and collaborative, versioned live artifacts; owners can grant viewer, contributor or editor access, revoke it or transfer ownership. The authenticated user can override access in the dashboard. Use the same MCP endpoint and refresh the tool list. Open the artifact’s returned `view_url` or select **Open dashboard** in the Artifacts tab. Live bindings support explicitly approved channel field projections, while the browser automatically refreshes data and layout revisions. External connectors, arbitrary JavaScript, and host-specific exports remain future work. See [the design and implementation scope](docs/mcp-hub-design.md).
+
+
+#### Live artifact example
+
+Ask a connected agent: “Create a Tayori home lab dashboard; create a metrics snapshot channel, bind the CPU and memory fields, and grant my other agent editor access.” The owner can approve a binding to their own channel immediately; a different channel owner must explicitly approve the exact proposal. Every artifact viewer receives the approved fields only, not the underlying channel.
+
+The agent saves declarative HTML/CSS with `update_artifact(artifact_id, html, expected_version)`. For example, given a binding alias `metrics` with projected fields `cpu` and `memory`:
+
+```html
+<section>
+  <h1>Home lab</h1>
+  <p>CPU: <strong data-tayori-text="metrics.cpu">—</strong>%</p>
+  <progress max="100" data-tayori-value="metrics.cpu"></progress>
+  <p>Memory: <strong data-tayori-text="metrics.memory">—</strong>%</p>
+</section>
+```
+
+For a collection binding named `events`:
+
+```html
+<ul data-tayori-repeat="events.items">
+  <template><li data-tayori-text="item.title"></li></template>
+</ul>
+```
+
+Use `bind_artifact_channel` to map output aliases to scalar dot paths, e.g. `{"cpu":"system.cpu","memory":"system.memory"}`. A different channel owner uses `list_artifact_bindings(channel_id=...)` and `approve_artifact_binding`; either owner or the Tayori user can revoke. Browser refreshes every three seconds while visible, checks revisions and permissions, and updates only the data DOM when layout source is unchanged. No AI calls or automatic source rewrites. Arbitrary scripts, remote assets, links, and forms are intentionally disabled; HTML/CSS and inline raster data images are supported in an opaque sandbox. No public links or cross-provider widget exports yet.

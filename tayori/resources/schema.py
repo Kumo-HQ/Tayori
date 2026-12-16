@@ -47,3 +47,6 @@ def initialize(c):
     for statement in sql.split(";"):
         if statement.strip():
             c.execute(statement)
+
+    from ..artifacts.schema import initialize as initialize_artifacts
+    initialize_artifacts(c)

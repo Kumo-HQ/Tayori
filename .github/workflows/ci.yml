@@ -26,8 +26,21 @@ jobs:
         run: |
           docker compose exec -T bridge python - < tests/test_mailbox.py
           docker compose exec -T bridge python - < tests/test_resources.py
+          docker compose exec -T bridge python - < tests/test_artifacts.py
           docker compose restart bridge
           for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && break; sleep 2; done
           curl -fsS -H 'Authorization: Bearer test-token-dot-12345678901234567890' http://localhost:8000/api/requests | grep -q answer
+      - name: Verify live artifacts in Chromium
+        run: |
+          python3 -m venv /tmp/tayori-browser-venv
+          source /tmp/tayori-browser-venv/bin/activate
+          pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.56.0
+          export CHROMIUM_EXECUTABLE="$(command -v google-chrome || command -v chromium || true)"
+          if [ -z "$CHROMIUM_EXECUTABLE" ]; then
+            python -m playwright install --with-deps chromium
+            export CHROMIUM_EXECUTABLE="$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          fi
+          test -x "$CHROMIUM_EXECUTABLE"
+          python -m unittest discover -s tests -p test_artifact_browser.py -v
       - if: always()
         run: docker compose down -v

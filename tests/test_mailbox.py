@@ -146,6 +146,7 @@ class NativeAttachment(unittest.TestCase):
                 "list_permissions", "grant_access", "revoke_access", "transfer_ownership",
                 "list_activity", "get_channel", "publish_channel", "publish_channel_records",
                 "list_channel_records", "get_artifact", "update_artifact",
+                "bind_artifact_channel", "list_artifact_bindings", "approve_artifact_binding", "revoke_artifact_binding", "get_artifact_data",
             ])
 
             for tool_name in ("create_request", "create_multi_request"):
@@ -218,6 +219,19 @@ class NativeAttachment(unittest.TestCase):
             self.assertTrue(call("grant_access",target|{"role":"editor"},token+"-reader")["isError"])
             success("revoke_access",target)
             self.assertTrue(call("get_channel",args_channel,token+"-reader")["isError"])
+
+            artifact=success("create_artifact",{"title":"Live metrics"},token+"-reader")
+            success("grant_access",target|{"role":"viewer"})
+            binding=success("bind_artifact_channel",{"artifact_id":artifact["id"],"alias":"metrics","channel_id":channel["id"],"fields":{"number":"n"}},token+"-reader")
+            self.assertEqual(binding["status"],"pending")
+            self.assertTrue(call("approve_artifact_binding",{"artifact_id":artifact["id"],"alias":"metrics","expected_revision":1},token+"-reader")["isError"])
+            success("approve_artifact_binding",{"artifact_id":artifact["id"],"alias":"metrics","expected_revision":1})
+            success("grant_access",{"resource_id":artifact["id"],"participant":"native-stranger","role":"editor"},token+"-reader")
+            success("update_artifact",{"artifact_id":artifact["id"],"html":"<p data-tayori-text='metrics.number'></p>","expected_version":0},token+"-stranger")
+            self.assertEqual(success("get_artifact_data",{"artifact_id":artifact["id"]},token+"-stranger")["bindings"]["metrics"]["data"],{"number":1})
+            self.assertTrue(call("get_channel",args_channel,token+"-stranger")["isError"])
+            success("revoke_artifact_binding",{"artifact_id":artifact["id"],"alias":"metrics","expected_revision":2})
+            self.assertIsNone(success("get_artifact_data",{"artifact_id":artifact["id"]},token+"-stranger")["bindings"]["metrics"]["data"])
 
             aid = meta["id"]
             args = {"attachment_id": aid}
@@ -326,6 +340,12 @@ class ResourceBrowser(unittest.TestCase):
             self.assertIn("User managed",page.text)
             self.assertNotIn("<script>not executable</script>",page.text)
             self.assertEqual(client.get("/dashboard/resource-activity/"+rid).status_code,200)
+            url="/dashboard/artifact/"+rid
+            self.assertIn("sandbox='allow-scripts'",client.get(url).text)
+            self.assertEqual(client.get(url+"/state").status_code,200)
+            client.cookies.clear()
+            self.assertEqual(client.get(url+"/state").status_code,401)
+
 
 if __name__ == "__main__":
     unittest.main()

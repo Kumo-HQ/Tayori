@@ -1,0 +1,116 @@
+"""Optional real Chromium smoke test: python -m unittest discover -s tests -p test_artifact_browser.py.
+
+Requires Playwright and Chromium (CHROMIUM_EXECUTABLE can override /usr/bin/chromium).
+"""
+import os
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from fastapi import FastAPI
+import uvicorn
+from tayori.core.database import run
+from tayori.core.identity import identity, workspace
+from tayori.core.migrations import initialize_database
+from tayori.resources import service as r
+from tayori.artifacts import web, bindings as b
+from tayori.web.views import page
+
+try:
+    from playwright.sync_api import sync_playwright, expect
+except ImportError:
+    sync_playwright=None
+
+@unittest.skipUnless(sync_playwright and os.path.isfile(os.getenv("CHROMIUM_EXECUTABLE","/usr/bin/chromium")),"Playwright/Chromium not installed")
+class LiveBrowser(unittest.TestCase):
+    def test_live_view(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{"DATABASE_PATH":os.path.join(temp,"browser.db")}):
+            initialize_database(lambda c:None)
+            for name in ("owner","editor","producer"):
+                run("INSERT INTO participants(owner,name) VALUES (?,?)",("test",name))
+            scope=workspace.set("test")
+            who=identity.set("owner")
+            sock=socket.socket()
+            sock.bind(("127.0.0.1",0))
+            port=sock.getsockname()[1]
+            try:
+                a=r.create_artifact("Home lab")["id"]
+                ch=r.create_channel("Metrics")["id"]
+                col=r.create_channel("Events","collection")["id"]
+                r.grant_access(a,"editor","editor")
+                r.grant_access(ch,"producer","contributor")
+                r.grant_access(col,"producer","contributor")
+                b.bind_artifact_channel(a,"metrics",ch,{"cpu":"cpu","label":"label"})
+                b.bind_artifact_channel(a,"events",col,{"title":"title"})
+                source='''<style>
+                .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
+                .card{padding:20px;border:1px solid #7891aa55;border-radius:14px;background:#7891aa12}
+                .metric{font-size:36px;font-weight:700}.remote{background-image:url("https://blocked.invalid/pixel")}
+                </style><h1>Home lab</h1><div class="cards"><section class="card"><h2>CPU usage</h2>
+                <span class="metric" id="cpu" data-tayori-text="metrics.cpu"></span>%
+                <progress data-tayori-value="metrics.cpu" max="100"></progress><p id="label" data-tayori-text="metrics.label"></p></section>
+                <section class="card"><h2>Recent events</h2><ul id="events" data-tayori-repeat="events.items"><template><li data-tayori-text="item.title"></li></template></ul></section></div>
+                <script>parent.__unsafe=true</script><img src="https://blocked.invalid/image" onerror="parent.__unsafe=true"><div class="remote"></div>'''
+                r.update_artifact(a,source,0)
+                identity.set("producer")
+                r.publish_channel(ch,{"cpu":23,"label":"<img src=x onerror=alert(1)>"},0)
+                r.publish_channel_records(col,{"1":{"title":"First event"}},"batch1")
+                app=FastAPI()
+                web.install(app,lambda request:{"id":"test"},lambda request:None,page)
+                server=uvicorn.Server(uvicorn.Config(app,log_level="critical",lifespan="off"))
+                thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True)
+                thread.start()
+                try:
+                    for _ in range(100):
+                        if server.started: break
+                        time.sleep(.05)
+                    self.assertTrue(server.started)
+                    with sync_playwright() as p:
+                        browser=p.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE","/usr/bin/chromium"),args=["--no-sandbox"])
+                        try:
+                            screen=browser.new_page(viewport={"width":1200,"height":820})
+                            external=[]
+                            screen.on("request",lambda req:external.append(req.url) if "blocked.invalid" in req.url else None)
+                            screen.goto(f"http://127.0.0.1:{port}/dashboard/artifact/{a}")
+                            frame=screen.frame_locator("#artifact-frame")
+                            expect(frame.locator("#cpu")).to_have_text("23",timeout=10000)
+                            expect(frame.locator("#events li")).to_have_text("First event")
+                            expect(frame.locator("#label")).to_have_text("<img src=x onerror=alert(1)>")
+                            self.assertEqual(frame.locator("#label img").count(),0)
+                            self.assertIsNone(screen.evaluate("window.__unsafe"))
+                            self.assertEqual(frame.locator("body").evaluate("el=>window.origin"),"null")
+                            frame.locator("body").evaluate("el=>window.__sameDocument=true")
+                            identity.set("producer")
+                            r.publish_channel(ch,{"cpu":71,"label":"Updated"},1)
+                            r.publish_channel_records(col,{"2":{"title":"Second event"}},"batch2")
+                            expect(frame.locator("#cpu")).to_have_text("71",timeout=10000)
+                            expect(frame.locator("#events li").first).to_have_text("Second event")
+                            self.assertTrue(frame.locator("body").evaluate("el=>window.__sameDocument"))
+                            identity.set("editor")
+                            r.update_artifact(a,source.replace("Home lab</h1>","Shared layout</h1>"),1)
+                            expect(frame.locator("h1")).to_have_text("Shared layout",timeout=10000)
+                            expect(frame.locator("#cpu")).to_have_text("71")
+                            self.assertIsNone(frame.locator("body").evaluate("el=>window.__sameDocument"))
+                            identity.set("owner")
+                            b.revoke_artifact_binding(a,"metrics",1)
+                            expect(frame.locator("#cpu")).to_have_text("—",timeout=10000)
+                            expect(screen.locator("#artifact-status")).to_contain_text("unavailable")
+                            screen.evaluate("document.documentElement.dataset.theme='dark'")
+                            expect(frame.locator("html")).to_have_attribute("data-theme","dark")
+                            screen.set_viewport_size({"width":390,"height":844})
+                            expect(screen.locator("#artifact-frame")).to_be_visible()
+                            self.assertEqual(external,[])
+                            if os.getenv("ARTIFACT_SCREENSHOT"): screen.screenshot(path=os.environ["ARTIFACT_SCREENSHOT"])
+                        finally: browser.close()
+                finally:
+                    server.should_exit=True
+                    thread.join(timeout=5)
+            finally:
+                sock.close()
+                identity.reset(who)
+                workspace.reset(scope)
+
+if __name__=="__main__":
+    unittest.main()

@@ -1,0 +1,148 @@
+"""Declarative dashboard renderer. Only Tayori's runtime executes in an opaque iframe."""
+import html
+import re
+import secrets
+from html.parser import HTMLParser
+
+ALLOWED = frozenset("main section article aside header footer nav div span p h1 h2 h3 h4 h5 h6 strong b em i u s small mark sub sup blockquote pre code ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td figure figcaption details summary hr br img progress meter template".split())
+VOID = frozenset(("hr","br","img","col"))
+DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea title noembed noframes plaintext select button form audio video canvas".split())
+ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value".split())
+IMAGE = re.compile(r"data:image/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+\Z")
+
+class Template(HTMLParser):
+    """Reconstruct only allowed HTML; attributes are escaped and URLs prohibited."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.output=[]
+        self.stack=[]
+        self.discard=[]
+        self.in_style=False
+        self.styles=[]
+        self.css=[]
+
+    def handle_starttag(self,tag,attrs):
+        if self.discard:
+            if tag in DISCARD and tag not in ("embed",): self.discard.append(tag)
+            return
+        if self.in_style: return
+        if tag in DISCARD:
+            if tag not in ("embed",): self.discard.append(tag)
+            return
+        if tag=="style":
+            self.in_style=True
+            self.css=[]
+            return
+        if tag not in ALLOWED: return
+        safe={}
+        for k,v in attrs:
+            if k in ATTR and v is not None: safe[k]=v
+            elif tag=="img" and k=="src" and v and IMAGE.fullmatch(v): safe[k]=v
+        if tag=="img" and "src" not in safe: return
+        self.output.append("<"+tag+"".join(" "+k+'="'+html.escape(v,quote=True)+'"' for k,v in safe.items())+">")
+        if tag not in VOID: self.stack.append(tag)
+
+    def handle_startendtag(self,tag,attrs):
+        self.handle_starttag(tag,attrs)
+        if tag not in VOID: self.handle_endtag(tag)
+
+    def handle_endtag(self,tag):
+        if self.discard:
+            if tag==self.discard[-1]: self.discard.pop()
+            return
+        if self.in_style:
+            if tag=="style":
+                self.in_style=False
+                css="".join(self.css)
+                # Never emit a raw HTML delimiter inside the style element.
+                if "<" not in css: self.styles.append(css)
+            return
+        if tag in self.stack:
+            while self.stack:
+                end=self.stack.pop()
+                self.output.append("</"+end+">")
+                if end==tag: break
+
+    def handle_data(self,data):
+        if self.discard: return
+        if self.in_style: self.css.append(data)
+        else: self.output.append(html.escape(data,quote=False))
+
+    def result(self):
+        return "".join(self.output)+"".join("</"+tag+">" for tag in reversed(self.stack)), "\n".join(self.styles)
+
+# No dynamic HTML insertion from channel data. Template clones and textContent only.
+RUNTIME = r"""
+(() => {
+  const root = document.body;
+  const own = (o, key) => o !== null && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o,key);
+  const path = (obj, key) => key.split('.').reduce((o,k) => own(o,k) ? o[k] : undefined,obj);
+  const text = v => v === undefined || v === null ? '—' : typeof v === 'object' ? '—' : String(v);
+  const elements = (node,selector) => [...node.querySelectorAll(selector)];
+  const repeaters = new Map();
+  for (const host of elements(root,'[data-tayori-repeat]')) {
+    const template = [...host.children].find(e=>e.tagName==='TEMPLATE');
+    if (template) repeaters.set(host,template.content.cloneNode(true));
+  }
+  function fill(node, values) {
+    for (const el of elements(node,'[data-tayori-text]')) {
+      if (el.closest('template') || repeaters.has(el)) continue;
+      el.textContent=text(path(values,el.getAttribute('data-tayori-text')));
+    }
+    for (const el of elements(node,'[data-tayori-value]')) {
+      if (!['PROGRESS','METER'].includes(el.tagName)) continue;
+      const value=path(values,el.getAttribute('data-tayori-value'));
+      if (typeof value==='number' && Number.isFinite(value)) el.value=value;
+      else if (el.tagName==='PROGRESS') el.removeAttribute('value');
+      else el.value=0;
+    }
+  }
+  window.addEventListener('message',event=>{
+    if(event.source!==parent || !event.data || event.data.type!=='tayori:artifact-data') return;
+    const values=Object.create(null);
+    for (const [alias, binding] of Object.entries(event.data.bindings || {})) {
+      if (binding.status==='ready' || binding.status==='empty') values[alias]=binding.data;
+    }
+    for (const [host, template] of repeaters) {
+      const items=path(values,host.getAttribute('data-tayori-repeat'));
+      const children=document.createDocumentFragment();
+      for (const item of (Array.isArray(items)?items.slice(0,20):[])) {
+        const clone=template.cloneNode(true);
+        fill(clone,Object.assign(Object.create(null),values,{item}));
+        children.append(clone);
+      }
+      host.replaceChildren(children);
+    }
+    // Fill non-repeated fields without overwriting item-bound children.
+    for (const el of elements(root,'[data-tayori-text],[data-tayori-value]')) {
+      if (el.closest('[data-tayori-repeat]')) continue;
+      const key=el.getAttribute('data-tayori-text');
+      if(key!==null) el.textContent=text(path(values,key));
+      if(['PROGRESS','METER'].includes(el.tagName) && el.hasAttribute('data-tayori-value')) {
+        const value=path(values,el.getAttribute('data-tayori-value'));
+        if(typeof value==='number' && Number.isFinite(value)) el.value=value;
+        else if(el.tagName==='PROGRESS') el.removeAttribute('value');
+        else el.value=0;
+      }
+    }
+    document.documentElement.dataset.theme=event.data.theme==='dark'?'dark':'light';
+  });
+})();
+"""
+
+def document(source):
+    parser=Template()
+    parser.feed(source or "")
+    parser.close()
+    body,css=parser.result()
+    nonce=secrets.token_urlsafe(24)
+    csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    # This document is only assigned to an iframe with sandbox="allow-scripts", never served as same-origin HTML.
+    return ("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<meta http-equiv='Content-Security-Policy' content=\""+html.escape(csp,quote=True)+"\">"
+            "<style>:root{color-scheme:light dark;--ink:#263b50;--surface:#f5f8fb;--accent:#315f91}"
+            ":root[data-theme=dark]{color-scheme:dark;--ink:#dce7f5;--surface:#182635;--accent:#a6c8ef}"
+            "html{background:var(--surface);color:var(--ink)}body{margin:0;padding:20px;font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}"
+            "*,*::before,*::after{box-sizing:border-box}img{max-width:100%;height:auto}table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left}progress,meter{max-width:100%;accent-color:var(--accent)}"
+            +css+"</style></head><body>"+(body or "<p>No artifact source yet. Ask an authorized agent to create a dashboard.</p>")
+            +"<script nonce=\""+nonce+"\">"+RUNTIME+"</script></body></html>")

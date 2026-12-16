@@ -133,6 +133,9 @@ def install(app, run, db):
             events=[dict(x) for x in c.execute("SELECT * FROM shared_activity WHERE resource_id=? ORDER BY seq DESC LIMIT 50",(rid,))]
         return page(resource_views.activity_page(row,events),headers={"Cache-Control":"no-store"})
 
+    from ..artifacts.web import install as install_artifacts
+    install_artifacts(app,current,origin,page)
+
     @app.get("/dashboard/upload/{token}")
     def upload_page(request:Request,token:str):
         user=current(request)

@@ -1,0 +1,173 @@
+"""Channel-owner consent and bounded, live, read-only projections.
+
+A binding is a deliberate delegation to all current and future artifact viewers.
+It never grants raw channel access. The artifact owner must retain channel read access.
+"""
+import json
+import re
+from typing import Literal
+from ..resources import service as r
+
+NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
+PATH = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}\Z")
+MAX_BINDINGS = 8
+MAX_FIELDS = 8
+MAX_ROWS = 20
+MAX_STRING_BYTES = 512
+
+def valid_name(name):
+    return bool(NAME.fullmatch(name)) and name not in ("item","__proto__","constructor","prototype")
+
+def validate(alias, fields, record_limit):
+    if not valid_name(alias) or not 1<=len(fields)<=MAX_FIELDS or not 1<=record_limit<=MAX_ROWS:
+        raise ValueError("Invalid alias, field count or record limit")
+    if any(not valid_name(k) or len(v)>200 or not PATH.fullmatch(v) for k,v in fields.items()):
+        raise ValueError("Fields must map safe output names to explicit dot paths")
+
+def entry(c, artifact_id, alias):
+    row=c.execute("SELECT * FROM artifact_bindings WHERE artifact_id=? AND alias=?",(artifact_id,alias)).fetchone()
+    return dict(row) if row else None
+
+def available(c, a, ch, b):
+    return (b["status"]=="approved" and a["owner"] is not None
+            and a["owner"]==b["artifact_owner"] and ch["owner"]==b["channel_owner"]
+            and ch["owner"] is not None and r.registered(c,a["workspace"],a["owner"])
+            and r.registered(c,a["workspace"],ch["owner"])
+            and r.LEVEL[r.effective(c,ch,a["owner"])]>=1)
+
+def describe(c,a,ch,b,full=False):
+    fields=json.loads(b["fields"])
+    return {"artifact_id":a["id"],"alias":b["alias"],"revision":b["revision"],
+            "status":b["status"] if b["status"]!="approved" or available(c,a,ch,b) else "unavailable",
+            "mode":ch["mode"],"output_fields":list(fields),"record_limit":b["record_limit"],
+            "admin_managed":bool(b["admin_managed"])} | (
+                {"channel_id":ch["id"],"channel_title":ch["title"],"artifact_title":a["title"],
+                 "artifact_owner":a["owner"],"channel_owner":ch["owner"],"fields":fields} if full else {})
+
+def bind_artifact_channel(artifact_id: str, alias: str, channel_id: str, fields: dict[str,str], expected_revision: int=0, record_limit: int=10) -> dict:
+    """Artifact owner: create/change a binding for all current/future artifact viewers. Explicit output names map to scalar dot paths, e.g. {"cpu":"system.cpu"}. Requires channel read access. Other channel owners must approve the exact proposal. Use expected_revision=0 for new aliases; changes require existing revision."""
+    validate(alias,fields,record_limit)
+    with r.transaction(True) as c:
+        scope,actor=r.principal(c)
+        a=r.require(c,scope,artifact_id,actor,4,"artifact")
+        ch=r.require(c,scope,channel_id,actor,1,"channel")
+        old=entry(c,artifact_id,alias)
+        if (old["revision"] if old else 0)!=expected_revision:
+            raise ValueError("Binding revision conflict; list bindings first")
+        if old and old["admin_managed"]:
+            raise ValueError("Binding controlled by the Tayori user")
+        if not old and c.execute("SELECT count(*) FROM artifact_bindings WHERE artifact_id=?",(artifact_id,)).fetchone()[0]>=MAX_BINDINGS:
+            raise ValueError("Artifact binding limit reached")
+        if not ch["owner"]: raise ValueError("Channel must have an owner")
+        status="approved" if ch["owner"]==actor else "pending"
+        c.execute("""INSERT INTO artifact_bindings VALUES(?,?,?,?,?,?,?,?,?,0)
+           ON CONFLICT(artifact_id,alias) DO UPDATE SET channel_id=excluded.channel_id,fields=excluded.fields,
+           record_limit=excluded.record_limit,revision=excluded.revision,status=excluded.status,
+           artifact_owner=excluded.artifact_owner,channel_owner=excluded.channel_owner""",
+           (artifact_id,alias,channel_id,json.dumps(fields,sort_keys=True),record_limit,expected_revision+1,status,a["owner"],ch["owner"]))
+        r.audit(c,a,actor,"binding_proposed" if status=="pending" else "binding_approved",{"alias":alias,"channel_id":channel_id,"revision":expected_revision+1})
+        return describe(c,a,ch,entry(c,artifact_id,alias),True)
+
+def list_artifact_bindings(artifact_id: str | None=None, channel_id: str | None=None) -> list[dict]:
+    """Inspect bindings accessible to you. Artifact viewers see aliases and projected field names; channel owners can list incoming proposals by channel_id and review their exact field mappings."""
+    if not artifact_id and not channel_id: raise ValueError("Provide artifact_id or channel_id")
+    with r.transaction() as c:
+        scope,actor=r.principal(c)
+        if artifact_id: r.require(c,scope,artifact_id,actor,1,"artifact")
+        if channel_id: r.require(c,scope,channel_id,actor,4,"channel")
+        return [describe(c,a,ch,b,actor in (a["owner"],ch["owner"])) for b in
+                c.execute("""SELECT b.* FROM artifact_bindings b JOIN shared_resources a ON a.id=b.artifact_id
+                WHERE a.workspace=? AND (? IS NULL OR b.artifact_id=?) AND (? IS NULL OR b.channel_id=?)
+                ORDER BY b.artifact_id,b.alias""",(scope,artifact_id,artifact_id,channel_id,channel_id))
+                if (a:=r.resource(c,scope,b["artifact_id"])) and (ch:=r.resource(c,scope,b["channel_id"]))]
+
+def change(c,scope,actor,artifact_id,alias,expected_revision,action,admin=False):
+    a=r.resource(c,scope,artifact_id)
+    b=entry(c,artifact_id,alias)
+    if a["kind"]!="artifact" or not b: raise ValueError("Binding not found or not accessible")
+    ch=r.resource(c,scope,b["channel_id"])
+    if not admin and (actor!=ch["owner"] if action=="approve" else actor not in (a["owner"],ch["owner"])):
+        raise ValueError("Binding not found or not accessible")
+    if b["revision"]!=expected_revision: raise ValueError("Binding revision conflict; list bindings first")
+    if admin and action=="unlock":
+        if b["status"]!="revoked" or not b["admin_managed"]: raise ValueError("Only revoked user-managed bindings can be unlocked")
+        c.execute("UPDATE artifact_bindings SET admin_managed=0,revision=revision+1 WHERE artifact_id=? AND alias=?",(artifact_id,alias))
+        r.audit(c,a,actor,"binding_unlocked",{"alias":alias},True)
+        return describe(c,a,ch,entry(c,artifact_id,alias),True)
+    if action not in ("approve","revoke"): raise ValueError("Invalid binding action")
+    if action=="approve":
+        if b["admin_managed"] and not admin: raise ValueError("Binding controlled by the Tayori user")
+        # Never silently reactivate a revoked proposal or consent for a different owner.
+        if b["status"]!="pending" or a["owner"]!=b["artifact_owner"] or not a["owner"] or not ch["owner"] or not r.registered(c,scope,a["owner"]) or not r.registered(c,scope,ch["owner"]) or r.LEVEL[r.effective(c,ch,a["owner"])]<1:
+            raise ValueError("Binding must be pending and the artifact owner must retain channel read access")
+    status="approved" if action=="approve" else "revoked"
+    c.execute("""UPDATE artifact_bindings SET status=?,revision=revision+1,artifact_owner=?,channel_owner=?,
+                 admin_managed=? WHERE artifact_id=? AND alias=?""",
+              (status,a["owner"],ch["owner"],int(admin or b["admin_managed"]),artifact_id,alias))
+    r.audit(c,a,actor,"binding_"+status,{"alias":alias,"channel_id":ch["id"],"revision":expected_revision+1},admin)
+    return describe(c,a,ch,entry(c,artifact_id,alias),True)
+
+def approve_artifact_binding(artifact_id: str, alias: str, expected_revision: int) -> dict:
+    """Channel owner: approve the exact pending projection for all current/future viewers of this artifact. Inspect list_artifact_bindings(channel_id=...) first. No raw channel grant is created."""
+    with r.transaction(True) as c:
+        scope,actor=r.principal(c)
+        return change(c,scope,actor,artifact_id,alias,expected_revision,"approve")
+
+def revoke_artifact_binding(artifact_id: str, alias: str, expected_revision: int) -> dict:
+    """Artifact or channel owner: stop serving a binding immediately. Future projections require a new proposal and approval."""
+    with r.transaction(True) as c:
+        scope,actor=r.principal(c)
+        return change(c,scope,actor,artifact_id,alias,expected_revision,"revoke")
+
+def invalidate(c, rid, target=None):
+    """Invalidate consent in the same transaction as ownership or source-read revocation."""
+    if target is None:
+        c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND (artifact_id=? OR channel_id=?)",(rid,rid))
+    else:
+        c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND channel_id=? AND artifact_owner=?",(rid,target))
+
+def project(value, fields):
+    result={}
+    for name,path in fields.items():
+        current=value
+        for part in path.split("."):
+            current=current.get(part) if isinstance(current,dict) else None
+        if isinstance(current,str) and len(current.encode("utf-8"))>MAX_STRING_BYTES:
+            current=current.encode("utf-8")[:MAX_STRING_BYTES].decode("utf-8","ignore")+"…"
+        result[name]=current if current is None or type(current) in (str,int,float,bool) else None
+    return result
+
+def data(c,a):
+    result={}
+    for b in c.execute("SELECT * FROM artifact_bindings WHERE artifact_id=? ORDER BY alias",(a["id"],)):
+        ch=r.resource(c,a["workspace"],b["channel_id"])
+        if not available(c,a,ch,b):
+            result[b["alias"]]={"status":"unavailable","data":None}
+            continue
+        fields=json.loads(b["fields"])
+        if ch["mode"]=="collection":
+            values=[project(json.loads(row["value"]),fields) for row in c.execute(
+                "SELECT value FROM shared_records WHERE resource_id=? ORDER BY version DESC LIMIT ?",(ch["id"],b["record_limit"]))]
+            value={"items":values}
+        else:
+            row=c.execute("SELECT value FROM shared_versions WHERE resource_id=? AND version=?",(ch["id"],ch["version"])).fetchone()
+            value=project(json.loads(row["value"]),fields) if row else None
+        result[b["alias"]]={"status":"ready" if ch["version"] else "empty","version":ch["version"],"data":value}
+    return result
+
+def get_artifact_data(artifact_id: str) -> dict:
+    """Read only the approved live projections of an artifact you can view. This does not give you access to the underlying channels."""
+    with r.transaction() as c:
+        scope,actor=r.principal(c)
+        a=r.require(c,scope,artifact_id,actor,1,"artifact")
+        return {"artifact_id":a["id"],"version":a["version"],"bindings":data(c,a)}
+
+def admin_bindings(scope,artifact_id):
+    with r.transaction() as c:
+        a=r.resource(c,scope,artifact_id)
+        if a["kind"]!="artifact": raise ValueError("Not an artifact")
+        return [describe(c,a,r.resource(c,scope,b["channel_id"]),b,True) for b in c.execute("SELECT * FROM artifact_bindings WHERE artifact_id=? ORDER BY alias",(artifact_id,))]
+
+def admin_change(scope,artifact_id,alias,revision,action):
+    with r.transaction(True) as c:
+        return change(c,scope,scope,artifact_id,alias,revision,action,admin=True)

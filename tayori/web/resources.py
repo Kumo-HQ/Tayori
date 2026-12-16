@@ -28,10 +28,11 @@ def section(kind, entries, participants):
             controls+=f"""<form method='post' action='/dashboard/resource-access' class='profile-actions'>
             <input type='hidden' name='resource_id' value='{rid}'><input type='hidden' name='participant' value='{e(owner)}'>
             <button class='danger-outline' name='action' value='revoke' onclick="return confirm('Revoke the owner? This resource will remain available to you and existing collaborators.')">Revoke owner</button></form>"""
+        view_link=f"<a class='primary' href='/dashboard/artifact/{rid}'>Open dashboard</a>" if r["kind"]=="artifact" else ""
         rows.append(f"""<details class='participant-card'><summary class='participant-row'>
         <span class='participant-identity'><strong>{e(r['title'])}</strong><small>{e(r['mode'] or r['kind']).title()} · Owner: {e(owner_label)}</small></span>
         <span class='edit-trigger'>Manage access</span></summary>
-        <div class='participant-body'><small>Resource ID: <code>{rid}</code></small>
+        <div class='participant-body'>{view_link}<small>Resource ID: <code>{rid}</code></small>
         <h2>Permissions</h2>{''.join(grant_rows) or "<p class='muted'>Private to owner and user.</p>"}
         {controls}<details><summary>Activity</summary><a href='/dashboard/resource-activity/{rid}'>View permission and revision history</a></details></div></details>""")
     title="Artifacts" if kind=="artifacts" else "Data Hub"
