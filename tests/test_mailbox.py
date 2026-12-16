@@ -294,21 +294,27 @@ class ResourceBrowser(unittest.TestCase):
     def test_resource_admin(self):
         from tayori.auth.security import digest
         from tayori.resources import service as resources
+        from tayori.application import init_browser
+        from tayori.core.migrations import initialize_database
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
             "DATABASE_PATH":os.path.join(temp,"admin.db")
-        }), TestClient(app) as client:
+        }):
+            # Browser routes do not need an MCP lifespan. The pinned SDK session manager
+            # can only run once per process; NativeAttachment already exercises it.
+            initialize_database(init_browser)
+            client=TestClient(app)
+            self.addCleanup(client.close)
             run("INSERT INTO users(id,email) VALUES (?,?)",("resource-user","resource@example.com"))
             run("INSERT INTO sessions(token,user_id,expires) VALUES (?,?,unixepoch()+3600)",(digest("session"),"resource-user"))
             run("INSERT INTO participants(owner,name,display_name) VALUES (?,?,?)",("resource-user","creator","Creator"))
             run("INSERT INTO participants(owner,name) VALUES (?,?)",("resource-user","reader"))
-            with patch.dict(os.environ,{}):
-                ctx=workspace.set("resource-user")
-                who=identity.set("creator")
-                try:
-                    rid=resources.create_artifact("<script>not executable</script>")["id"]
-                finally:
-                    identity.reset(who)
-                    workspace.reset(ctx)
+            ctx=workspace.set("resource-user")
+            who=identity.set("creator")
+            try:
+                rid=resources.create_artifact("<script>not executable</script>")["id"]
+            finally:
+                identity.reset(who)
+                workspace.reset(ctx)
             payload={"resource_id":rid,"participant":"reader","action":"grant","role":"editor"}
             self.assertEqual(client.post("/dashboard/resource-access",data=payload,headers={"Origin":os.getenv("PUBLIC_URL","http://localhost:8000").rstrip("/")}).status_code,401)
             client.cookies.set("bridge_session","session")
