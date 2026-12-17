@@ -112,6 +112,17 @@ Set AUTH_OIDC_ENABLED=true and configure OIDC_ISSUER_URL, OIDC_CLIENT_ID and OID
 
 Files are stored in the existing SQLite database volume. No additional mount is needed. Defaults: 10 MiB per file, 100 MiB per workspace (MAX_ATTACHMENT_BYTES and MAX_WORKSPACE_ATTACHMENT_BYTES). Upload original bytes with upload_hosted_attachment or prepare_binary_upload, pass returned IDs in the optional attachments array of create_request or submit_response, and retrieve using get_attachment_download_url (preferred), get_attachment (URL metadata only), or get_attachment_download_urls for up to 50 attachments at once; read_attachment_chunk is a deprecated URL-only compatibility alias. list_attachments lists metadata; delete_unattached_file removes unused uploads. Browser correspondence supports authenticated downloads. Host clients must expose original bytes and support consuming them; Tayori cannot guarantee that a particular AI client can publish an attachment. Deleting correspondence removes its links and files no longer linked elsewhere.
 
+### Native hosted file upload diagnostics
+
+`HOSTED_FILE_DOMAINS` is forwarded by the sample Compose file. Its default is `oaiusercontent.com,openai.com`. Use a comma-separated list of exact trusted DNS names; subdomains match only at a label boundary. A deliberately empty value denies all native hosted downloads. Set it in your Compose service environment (or the project's `.env` using the supplied Compose file) and recreate the container. Do not use a wildcard or add an unverified domain. HTTPS on port 443 is required and redirects are never followed.
+
+```yaml
+environment:
+  HOSTED_FILE_DOMAINS: "oaiusercontent.com,openai.com"
+```
+
+Native upload errors now include a diagnostic code and, where valid, the hostname only (never the full signed URL, query string, path or credentials). Domain rejection includes the effective allowlist; other codes distinguish malformed URLs, DNS failures, connection/TLS failures, timeouts, blocked redirects, HTTP errors, and potentially expired or inaccessible references. HTTP 401/403/404/410 does not prove a reference expired. A DNS error here is on the Tayori server's outbound connection; a DNS error during a direct binary POST can instead originate in the agent's execution environment. Verify the actual rejected hostname before updating the allowlist.
+
 ### Direct binary upload (no Base64, no exposed MCP bearer token)
 
 Call `prepare_binary_upload(filename, mime_type, size)` with the original file's name, MIME type and exact size in bytes (use the runtime's file metadata). It returns a private five-minute URL, method, required Content-Type and expected size. POST the original bytes directly from the runtime. For example, using the returned URL and MIME type as environment variables:

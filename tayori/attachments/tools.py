@@ -1,9 +1,7 @@
 """MCP file inputs and outputs; registration lives in mcp_api.server."""
 import base64
 import json
-import os
 from contextlib import closing
-from urllib.parse import urlsplit
 import httpx
 from mcp.types import TextContent
 from typing_extensions import TypedDict, NotRequired
@@ -12,6 +10,7 @@ from ..core.config import MAX_ATTACHMENT_BYTES
 from ..core.database import db
 from .storage import attachment_access, attachment_meta, store_attachment
 from .service import get_attachment_download_url
+from .hosted import check_url, private_download, status_error, transport_error
 
 def upload_attachment(filename: str, mime_type: str, content_base64: str) -> dict:
     """LEGACY programmatic clients only. AI agents must not call this tool or generate, encode, read, print or pass Base64 file contents. Use upload_hosted_attachment, prepare_binary_upload with a raw binary file stream, or prepare_attachment_upload for manual upload instead. Existing non-model clients may still transmit pre-encoded bytes outside model context."""
@@ -30,24 +29,22 @@ class HostedFile(TypedDict):
 
 
 async def upload_hosted_attachment(file: HostedFile) -> dict:
-    """Preferred native file upload for ChatGPT and compatible hosts. Pass the actual generated or uploaded file using the file input exposed by the host (file picker, reference, or absolute local path if requested by the tool). The host supplies download_url and file_id; do not fabricate either value. Try this first, even if you cannot directly inspect the raw bytes. Otherwise use prepare_binary_upload with a raw binary stream, or manual prepare_attachment_upload. Never use model-generated Base64. Returns an attachment ID to include in create_request or submit_response. If native file transfer is unavailable, use original bytes or manual upload."""
+    """Preferred native file upload for ChatGPT and compatible hosts. Pass the actual generated or uploaded file using the file input exposed by the host (file picker, reference, or absolute local path if requested by the tool). The host supplies download_url and file_id; do not fabricate either value. Try this first, even if you cannot directly inspect the raw bytes. Otherwise use prepare_binary_upload with a raw binary stream, or manual prepare_attachment_upload. Never use model-generated Base64. Returns an attachment ID to include in create_request or submit_response. If upload fails, report the sanitized error code and hostname to the user; never disclose the original signed URL or token. If native file transfer is unavailable, use original bytes or manual upload."""
     url=file["download_url"]
-    parsed=urlsplit(url)
-    host=parsed.hostname or ""
-    allowed=tuple(x.strip().lower() for x in os.getenv("HOSTED_FILE_DOMAINS","oaiusercontent.com,openai.com").split(",") if x.strip())
-    if parsed.scheme!="https" or parsed.username or parsed.password or parsed.port not in (None,443) or not any(host==d or host.endswith("."+d) for d in allowed):
-        raise ValueError("Hosted file URL is not on an allowed HTTPS domain")
+    host=check_url(url)
     data=bytearray()
     try:
-        async with httpx.AsyncClient(timeout=30,follow_redirects=False,trust_env=False) as client:
-            async with client.stream("GET",url) as response:
-                if response.status_code!=200: raise ValueError("Hosted file download failed or expired; request a fresh file reference")
-                mime=file.get("mime_type") or response.headers.get("content-type","application/octet-stream").split(";")[0].strip()
-                async for chunk in response.aiter_bytes():
-                    if len(data)+len(chunk)>MAX_ATTACHMENT_BYTES: raise ValueError("Attachment too large")
-                    data.extend(chunk)
-    except httpx.HTTPError:
-        raise ValueError("Hosted file download failed; request a fresh file reference") from None
+        with private_download():
+            async with httpx.AsyncClient(timeout=30,follow_redirects=False,trust_env=False) as client:
+                async with client.stream("GET",url) as response:
+                    if response.status_code!=200:
+                        raise ValueError(status_error(host,response.status_code,response.headers.get("location")))
+                    mime=file.get("mime_type") or response.headers.get("content-type","application/octet-stream").split(";")[0].strip()
+                    async for chunk in response.aiter_bytes():
+                        if len(data)+len(chunk)>MAX_ATTACHMENT_BYTES: raise ValueError("Attachment too large")
+                        data.extend(chunk)
+    except (httpx.HTTPError,httpx.InvalidURL) as exc:
+        raise ValueError(transport_error(host,exc)) from None
     return store_attachment(file.get("file_name") or "attachment",mime,bytes(data))
 
 

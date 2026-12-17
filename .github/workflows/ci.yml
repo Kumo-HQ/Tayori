@@ -14,6 +14,10 @@ jobs:
         run: |
           export PARTICIPANTS_JSON='{"dot":"test-token-dot-12345678901234567890","specialist":"test-token-specialist-12345678901234567890"}'
           echo "PARTICIPANTS_JSON=$PARTICIPANTS_JSON" >> "$GITHUB_ENV"
+          # Assert the service forwards an overridden allowlist, including an explicit deny-all override.
+          export HOSTED_FILE_DOMAINS='oaiusercontent.com,openai.com,files.example.test'
+          echo "HOSTED_FILE_DOMAINS=$HOSTED_FILE_DOMAINS" >> "$GITHUB_ENV"
+          HOSTED_FILE_DOMAINS='' docker compose config --format json | python3 -c 'import json,sys; assert json.load(sys.stdin)["services"]["bridge"]["environment"]["HOSTED_FILE_DOMAINS"] == ""'
           docker compose up -d --build
           for i in $(seq 1 60); do curl -fsS http://localhost:8000/health && exit 0; sleep 2; done
           docker compose logs
@@ -22,6 +26,10 @@ jobs:
         run: |
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/requests)" = 401
           curl -fsS -H 'Authorization: Bearer test-token-dot-12345678901234567890' http://localhost:8000/api/requests
+      - name: Verify native file diagnostics and Compose allowlist
+        run: |
+          test "$(docker compose exec -T bridge printenv HOSTED_FILE_DOMAINS)" = "$HOSTED_FILE_DOMAINS"
+          docker compose exec -T bridge python - < tests/test_hosted_upload.py
       - name: Verify SQLite mailbox lifecycle
         run: |
           docker compose exec -T bridge python - < tests/test_mailbox.py

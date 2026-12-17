@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import sqlite3
+import socket
 from unittest.mock import patch
 from urllib.parse import urlsplit, parse_qs
 import httpx
@@ -216,11 +217,38 @@ class NativeAttachment(unittest.TestCase):
                 self.assertFalse(bulk.get("isError",False))
                 self.assertIn("download_url",bulk["content"][0]["text"])
                 result = rpc("tools/call", {"name": "upload_hosted_attachment",
-                             "arguments": {"file": {**file, "download_url": "https://example.com/test.png"}}})
+                             "arguments": {"file": {**file, "download_url": "https://example.com/private-path.png?sig=private-token"}}})
                 self.assertTrue(result["isError"])
+                diagnostic=result["content"][0]["text"]
+                self.assertIn("HOSTED_FILE_DOMAIN_REJECTED",diagnostic)
+                self.assertIn("rejected hostname 'example.com'",diagnostic)
+                self.assertIn("Effective HOSTED_FILE_DOMAINS: oaiusercontent.com, openai.com",diagnostic)
+                self.assertNotIn("private-path",diagnostic)
+                self.assertNotIn("private-token",diagnostic)
                 result = rpc("tools/call", {"name": "upload_hosted_attachment",
                              "arguments": {"file": {**file, "unexpected": "value"}}})
                 self.assertTrue(result["isError"])
+
+            # Verify diagnostic codes and redaction on the actual pinned MCP wire.
+            def dns_failure(request):
+                try:
+                    raise socket.gaierror(socket.EAI_NONAME,"private-token")
+                except socket.gaierror as exc:
+                    raise httpx.ConnectError("private-path",request=request) from exc
+            for handler,code in (
+                (dns_failure,"HOSTED_FILE_DNS_FAILED"),
+                (lambda request:httpx.Response(403,content=b"private-token"),"HOSTED_FILE_REFERENCE_UNAVAILABLE"),
+                (lambda request:httpx.Response(302,headers={"location":"https://redirect.example/private-path?sig=private-token"}),"HOSTED_FILE_REDIRECT_BLOCKED"),
+                (lambda request:httpx.Response(500,content=b"private-token"),"HOSTED_FILE_HTTP_FAILED"),
+            ):
+                with patch.object(attachment_tools.httpx,"AsyncClient",side_effect=lambda **kw:real_client(transport=httpx.MockTransport(handler),**kw)):
+                    result=rpc("tools/call",{"name":"upload_hosted_attachment","arguments":{"file":{**file,"download_url":"https://files.oaiusercontent.com/private-path?sig=private-token"}}})
+                    self.assertTrue(result["isError"])
+                    diagnostic=result["content"][0]["text"]
+                    self.assertIn(code,diagnostic)
+                    self.assertIn("files.oaiusercontent.com",diagnostic)
+                    self.assertNotIn("private-path",diagnostic)
+                    self.assertNotIn("private-token",diagnostic)
 
             def call(name, arguments, caller=token):
                 return rpc("tools/call", {"name": name, "arguments": arguments}, caller)
