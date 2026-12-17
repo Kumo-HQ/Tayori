@@ -1,71 +1,144 @@
-"""Resource administration in the existing Tayori dashboard shell."""
+"""Resource dashboard creation, collaborator roster and human-readable activity."""
 import html
+import json
 from ..resources.service import USER_OWNER
 
 def e(value):
     return html.escape(str(value if value is not None else ""),quote=True)
 
 PLUS = """<svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' aria-hidden='true'><path d='M12 5v14M5 12h14'/></svg>"""
+CHEVRON = """<svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' aria-hidden='true'><path d='m6 9 6 6 6-6' stroke-linecap='round' stroke-linejoin='round'/></svg>"""
+ROLES=(("blocked","No access"),("viewer","Viewer"),("contributor","Contributor"),("editor","Editor"),("assigner","Assigner"))
 
+def person_label(name,directory):
+    if name==USER_OWNER: return "You"
+    p=directory.get(name)
+    return (p.get("display_name") or name) if p else name or "Unassigned"
 
-def create_form(kind, entries, names):
+def person(name,directory):
+    from .views import avatar
+    p=directory.get(name,{})
+    label=person_label(name,directory)
+    icon=avatar(p.get("provider","other")) if name!=USER_OWNER else "<span class='resource-user-avatar' aria-hidden='true'>You</span>"
+    return f"<span class='resource-person'>{icon}<span><strong>{e(label)}</strong>{f'<small>{e(name)}</small>' if name!=USER_OWNER and name!=label else ''}</span></span>"
+
+def options_for(directory,owner=None):
+    return "".join(f"<option value='{e(name)}'>{e(person_label(name,directory))}</option>" for name in directory if name!=owner)
+
+def roster(directory,grants=None,owner=None,creating=False):
+    grants=grants or {}
+    lines=[]
+    for name in directory:
+        if name==owner:
+            lines.append(f"<div class='resource-member'>{person(name,directory)}<span class='resource-role-label'>Owner</span></div>")
+            continue
+        g=grants.get(name,{})
+        role=g.get("role","blocked")
+        options="".join(f"<option value='{key}'{' selected' if key==role else ''}>{label}</option>" for key,label in ROLES)
+        previous="" if creating else f"<input type='hidden' name='previous:{e(name)}' value='{e(role)}'>"
+        managed="<small class='managed-label'>User managed</small>" if g.get("admin_managed") else ""
+        lines.append(f"""<div class='resource-member'>{person(name,directory)}
+            <div class='resource-member-access'>{managed}{previous}
+            <select name='role:{e(name)}' aria-label='Permission for {e(person_label(name,directory))}'>{options}</select></div></div>""")
+    return "<div class='resource-roster'>"+("".join(lines) or "<p class='muted'>No connected agents yet.</p>")+"</div>"
+
+def create_form(kind, entries, directory):
     label={"hub":"Hub","channel":"Channel","artifact":"Artifact"}[kind]
-    options="<option value='@user'>You (workspace user)</option>"+"".join(
-        f"<option value='{e(name)}'>{e(display)} ({e(name)})</option>" for name,display in names.items())
+    options="<option value='@user'>You (workspace user)</option>"+options_for(directory)
     channel_fields=""
     if kind=="channel":
         hubs="".join(f"<option value='{e(r['id'])}'>{e(r['title'])}</option>" for entry in entries if (r:=entry["resource"])["kind"]=="hub")
         channel_fields=f"""<label>Data type<select name='mode'><option value='snapshot'>Snapshot · Latest state</option><option value='collection'>Collection · Accumulating records</option></select></label>
         <label>Parent hub<select name='hub_id'><option value=''>Standalone channel</option>{hubs}</select></label>"""
     return f"""<details class='participant-card resource-create'><summary class='participant-row'>
-        <span class='participant-identity'><strong>{PLUS} New {label.lower()}</strong></span><span class='edit-chevron' aria-hidden='true'>⌄</span></summary>
+        <span class='participant-identity'><strong>{PLUS} New {label.lower()}</strong></span><span class='edit-chevron' aria-hidden='true'>{CHEVRON}</span></summary>
         <div class='participant-body'><form method='post' action='/dashboard/resources/create' class='profile-form'>
         <input type='hidden' name='kind' value='{kind}'><div class='profile-fields'>
         <label>{label} name<input name='title' required maxlength='120' placeholder='{label} name'></label>
         <label>Owner<select name='owner'>{options}</select></label>{channel_fields}</div>
+        <details class='resource-create-access'><summary>Initial agent access</summary>
+        <p class='muted'>Choose access for any number of agents. The selected owner automatically has full control.</p>{roster(directory,creating=True)}</details>
         <div class='profile-actions'><button type='submit'>{PLUS} Create {label.lower()}</button></div></form></div></details>"""
 
+def role_help():
+    return "<details class='resource-role-help'><summary>Permission guide</summary><p><strong>Viewer</strong> reads · <strong>Contributor</strong> publishes data · <strong>Editor</strong> also edits artifacts · <strong>Assigner</strong> also manages lower roles, not owners, other assigners, or user-managed grants.</p></details>"
 
 def section(kind, entries, participants):
     rows=[]
-    names={r["name"]:r["display_name"] or r["name"] for r in participants}
+    directory={r["name"]:r for r in participants}
     for entry in entries:
         r=entry["resource"]
-        if (r["kind"]=="artifact")!=(kind=="artifacts"):
-            continue
+        if (r["kind"]=="artifact")!=(kind=="artifacts"): continue
         rid=e(r["id"])
         owner=r["owner"]
-        owner_label="You" if owner==USER_OWNER else names.get(owner,owner) if owner else "Unassigned · transfer ownership to recover"
         grants={g["participant"]:g for g in entry["permissions"]["grants"]}
-        options="".join(f"<option value='{e(name)}'>{e(label)} ({e(name)})</option>" for name,label in names.items() if name!=owner)
-        grant_rows=[]
-        for name,g in grants.items():
-            grant_rows.append(f"<div class='agent'><strong>{e(names.get(name,name))}</strong><small>{e('Revoked' if g['role']=='blocked' else g['role'].title())}{' · User managed' if g['admin_managed'] else ''}</small></div>")
+        options=options_for(directory,owner)
+        if owner!=USER_OWNER: options="<option value='@user'>You</option>"+options
+        count=sum(g["role"]!="blocked" for g in grants.values())+int(bool(owner and owner!=USER_OWNER))
         controls=f"""<form method='post' action='/dashboard/resource-access' class='profile-form'>
-        <input type='hidden' name='resource_id' value='{rid}'>
-        <div class='profile-fields'><label>Participant<select name='participant' required>{options}</select></label>
-        <label>Permission<select name='role'><option value='viewer'>Viewer · Read</option><option value='contributor'>Contributor · Publish data</option><option value='editor'>Editor · Edit source</option></select></label></div>
-        <div class='profile-actions resource-actions'><button class='secondary' name='action' value='transfer' onclick="return confirm('Transfer ownership to this participant?')">Transfer ownership</button><button class='danger-outline' name='action' value='revoke'>Revoke access</button><button name='action' value='grant'>Save access</button></div></form>""" if options else "<p class='muted'>No other registered participants.</p>"
+        <input type='hidden' name='resource_id' value='{rid}'><input type='hidden' name='action' value='save-roster'>
+        {roster(directory,grants,owner)}
+        <div class='profile-actions'><button type='submit'>Save permissions</button></div></form>"""
+        ownership=f"""<form method='post' action='/dashboard/resource-access' class='resource-transfer'>
+          <input type='hidden' name='resource_id' value='{rid}'><label>New owner<select name='participant' required>{options}</select></label>
+          <button class='secondary' name='action' value='transfer' onclick="return confirm('Transfer ownership? The previous owner loses automatic access.')">Transfer ownership</button></form>""" if options else ""
         if owner and owner!=USER_OWNER:
-            controls+=f"""<form method='post' action='/dashboard/resource-access' class='profile-actions'>
+            ownership+=f"""<form method='post' action='/dashboard/resource-access' class='profile-actions'>
             <input type='hidden' name='resource_id' value='{rid}'><input type='hidden' name='participant' value='{e(owner)}'>
-            <button class='danger-outline' name='action' value='revoke' onclick="return confirm('Revoke the owner? This resource will remain available to you and existing collaborators.')">Revoke owner</button></form>"""
-        if owner!=USER_OWNER:
-            controls+=f"""<form method='post' action='/dashboard/resource-access' class='profile-actions'>
-            <input type='hidden' name='resource_id' value='{rid}'><input type='hidden' name='participant' value='@user'>
-            <button class='secondary' name='action' value='transfer' onclick="return confirm('Take ownership of this resource? The previous owner loses automatic access.')">Take ownership</button></form>"""
+            <button class='danger-outline' name='action' value='revoke' onclick="return confirm('Revoke the owner? This resource remains available to you.')">Revoke owner</button></form>"""
         view_link=f"<a class='primary' href='/dashboard/artifact/{rid}'>Open dashboard</a>" if r["kind"]=="artifact" else ""
-        rows.append(f"""<details class='participant-card'><summary class='participant-row'>
-        <span class='participant-identity'><strong>{e(r['title'])}</strong><small>{e(r['mode'] or r['kind']).title()} · Owner: {e(owner_label)}</small></span>
-        <span class='edit-trigger'>Manage access</span></summary>
-        <div class='participant-body'>{view_link}<small>Resource ID: <code>{rid}</code></small>
-        <h2>Permissions</h2>{''.join(grant_rows) or "<p class='muted'>Private to owner and user.</p>"}
-        {controls}<details><summary>Activity</summary><a href='/dashboard/resource-activity/{rid}'>View permission and revision history</a></details></div></details>""")
+        rows.append(f"""<details class='participant-card resource-card'><summary class='participant-row'>
+        <span class='participant-identity'><strong>{e(r['title'])}</strong><small>{e(r['mode'] or r['kind']).title()} · Owner: {e(person_label(owner,directory))} · {count} agent{'s' if count!=1 else ''}</small></span>
+        <span class='edit-trigger'>Manage access<span class='edit-chevron'>{CHEVRON}</span></span></summary>
+        <div class='participant-body'><div class='resource-toolbar'>{view_link}<a class='secondary resource-link' href='/dashboard/resource-activity/{rid}'>Activity history</a></div>
+        <h2>Agent access</h2>{controls}{role_help()}
+        <details class='resource-ownership'><summary>Ownership</summary><p class='muted'>Current owner: {e(person_label(owner,directory))}</p>{ownership}</details>
+        <details class='resource-technical'><summary>Resource details</summary><small>Resource ID <code>{rid}</code></small></details>
+        </div></details>""")
     title="Artifacts" if kind=="artifacts" else "Data Hub"
-    empty="No artifacts yet. Create one or ask a connected agent." if kind=="artifacts" else "No hubs or channels yet. Create one or ask a connected agent."
-    forms="".join(create_form(k,entries,names) for k in (("artifact",) if kind=="artifacts" else ("hub","channel")))
+    empty="No artifacts yet." if kind=="artifacts" else "No hubs or channels yet."
+    forms="".join(create_form(k,entries,directory) for k in (("artifact",) if kind=="artifacts" else ("hub","channel")))
     return f"<section class='view' id='{kind}' hidden><h1>{title}</h1><div class='resource-creators'>{forms}</div><div class='participant-list'>{''.join(rows) or '<p class=muted>'+empty+'</p>'}</div></section>"
 
-def activity_page(r, events):
-    rows="".join(f"<div class='agent'><strong>{e(x['action'].replace('_',' ').title())}</strong><small>{e(x['actor_kind'])} · {e(x['actor'])} · {e(x['created'])}</small><code>{e(x['detail'])}</code></div>" for x in events)
-    return f"<h1>{e(r['title'])}</h1><h2>Recent activity</h2>{rows or '<p>No activity.</p>'}<a href='/dashboard/{'artifacts' if r['kind']=='artifact' else 'data-hub'}'>Back to resources</a>"
+def event_description(event,directory):
+    raw=event["detail"]
+    try: d=json.loads(raw) if isinstance(raw,str) else raw
+    except (ValueError,TypeError): d={}
+    if not isinstance(d,dict): d={}
+    actor="You" if event["actor_kind"]=="user" else person_label(event["actor"],directory)
+    action=event["action"]
+    target=person_label(d.get("target"),directory)
+    role=dict(ROLES).get(d.get("role"),"")
+    descriptions={
+        "created":("Created resource",f"Owner: {person_label(d.get('owner') or event['actor'],directory)}" if d.get("owner") or event["actor_kind"]!="user" else ""),
+        "grant":("Granted access",f"{target} · {role}"),
+        "revoke":("Revoked access",target),
+        "owner_revoked":("Revoked ownership",target),
+        "owner_removed":("Owner removed",target),
+        "ownership_transferred":("Transferred ownership",f"{person_label(d.get('previous'),directory)} → {target}"),
+        "participant_removed":("Removed participant",target),
+        "version_updated":("Updated resource",f"Revision {d.get('version','')}"),
+        "records_published":("Published records",f"{d.get('count','')} records"),
+        "binding_proposed":("Proposed data binding",str(d.get("alias",""))),
+        "binding_approved":("Approved data binding",str(d.get("alias",""))),
+        "binding_revoked":("Revoked data binding",str(d.get("alias",""))),
+        "binding_unlocked":("Unlocked data binding",str(d.get("alias",""))),
+        "image_linked":("Linked image",""),
+        "image_unlinked":("Unlinked image",""),
+    }
+    title,detail=descriptions.get(action,(action.replace("_"," ").capitalize(),""))
+    return title,actor,detail
+
+def activity_page(r, events, directory=None):
+    directory=directory or {}
+    kind="artifacts" if r["kind"]=="artifact" else "data-hub"
+    label="Artifacts" if kind=="artifacts" else "Data Hub"
+    rows=[]
+    for x in events:
+        title,actor,detail=event_description(x,directory)
+        rows.append(f"""<li class='activity-entry'><span class='activity-dot' aria-hidden='true'></span>
+        <div class='activity-content'><strong>{e(title)}</strong>{f'<p>{e(detail)}</p>' if detail else ''}<small>{e(actor)} · {'User' if x['actor_kind']=='user' else 'Agent'}</small></div>
+        <time>{e(x['created'])} UTC</time></li>""")
+    return f"""<section data-resource-activity='{kind}'><a class='resource-back' href='/dashboard/{kind}'>← {label}</a>
+    <div class='artifact-toolbar'><div><h1>{e(r['title'])}</h1><p class='muted'>Activity history</p></div></div>
+    <div class='panel activity-panel'><h2>Recent activity</h2><ol class='activity-list'>{''.join(rows) or '<li class="muted">No activity yet.</li>'}</ol></div></section>"""

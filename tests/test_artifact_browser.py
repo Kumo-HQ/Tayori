@@ -70,7 +70,15 @@ class LiveBrowser(unittest.TestCase):
                 def dashboard_demo(tab_name):
                     return dashboard({"email":"user@example.test"},[
                         {"name":"owner","display_name":"Owner assistant","provider":"other","active":True}
+                      ,{"name":"editor","display_name":"Editor assistant","provider":"other","active":True}
                     ],[],"http://localhost","",r.admin_resources("test"))
+                @app.get("/dashboard/resource-activity/{rid}")
+                def activity_demo(rid):
+                    from tayori.web.resources import activity_page
+                    with r.transaction() as c:
+                        resource=r.resource(c,"test",rid)
+                        events=[dict(x) for x in c.execute("SELECT * FROM shared_activity WHERE resource_id=? ORDER BY seq DESC",(rid,))]
+                    return page(activity_page(resource,events),dashboard=True)
                 server=uvicorn.Server(uvicorn.Config(app,log_level="critical",lifespan="off"))
                 thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True)
                 thread.start()
@@ -130,6 +138,12 @@ class LiveBrowser(unittest.TestCase):
                             expect(hub_form.get_by_label("Owner")).to_have_value("@user")
                             hub_form.get_by_label("Owner").select_option("owner")
                             expect(hub_form.get_by_label("Owner")).to_have_value("owner")
+                            hub_form.get_by_text("Initial agent access",exact=True).click()
+                            hub_form.get_by_label("Permission for Owner assistant").select_option("assigner")
+                            hub_form.get_by_label("Permission for Editor assistant").select_option("viewer")
+                            expect(hub_form.get_by_label("Permission for Owner assistant")).to_have_value("assigner")
+                            expect(hub_form.get_by_label("Permission for Editor assistant")).to_have_value("viewer")
+
                             screen.get_by_text("New channel",exact=True).click()
                             channel_form=screen.locator("#data-hub .resource-create").nth(1)
                             channel_form.get_by_label("Data type").select_option("collection")
@@ -143,6 +157,14 @@ class LiveBrowser(unittest.TestCase):
                             screen.get_by_text("New artifact",exact=True).click()
                             expect(screen.get_by_label("Artifact name")).to_be_visible()
                             expect(screen.locator("#artifacts").get_by_label("Owner").first).to_have_value("@user")
+                            screen.get_by_text("Manage access",exact=True).first.click()
+                            expect(screen.locator("#artifacts .resource-card").first.get_by_label("Permission for Editor assistant")).to_be_visible()
+                            screen.locator("#artifacts .resource-card").first.get_by_role("link",name="Activity history").click()
+                            expect(screen.locator("body")).to_have_class("workspace")
+                            expect(screen.locator("nav [data-view=artifacts]")).to_have_attribute("aria-current","true")
+                            expect(screen.locator(".activity-list")).to_be_visible()
+                            self.assertLessEqual(screen.evaluate("document.documentElement.scrollWidth"),390)
+
 
                         finally: browser.close()
                 finally:

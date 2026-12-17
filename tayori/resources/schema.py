@@ -12,7 +12,7 @@ def initialize(c):
         CREATE INDEX IF NOT EXISTS shared_resources_workspace ON shared_resources(workspace,kind,id);
         CREATE TABLE IF NOT EXISTS shared_grants (
             resource_id TEXT NOT NULL, participant TEXT NOT NULL,
-            role TEXT NOT NULL CHECK(role IN ('viewer','contributor','editor','blocked')),
+            role TEXT NOT NULL CHECK(role IN ('viewer','contributor','editor','assigner','blocked')),
             admin_managed INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(resource_id,participant)
         );
@@ -47,6 +47,19 @@ def initialize(c):
     for statement in sql.split(";"):
         if statement.strip():
             c.execute(statement)
+
+    # SQLite cannot alter a CHECK constraint in place. Preserve every existing grant.
+    definition=c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='shared_grants'").fetchone()[0]
+    if "'assigner'" not in definition:
+        c.execute("ALTER TABLE shared_grants RENAME TO shared_grants_legacy")
+        c.execute("""CREATE TABLE shared_grants (
+            resource_id TEXT NOT NULL, participant TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('viewer','contributor','editor','assigner','blocked')),
+            admin_managed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(resource_id,participant)
+        )""")
+        c.execute("INSERT INTO shared_grants SELECT resource_id,participant,role,admin_managed FROM shared_grants_legacy")
+        c.execute("DROP TABLE shared_grants_legacy")
 
     from ..artifacts.schema import initialize as initialize_artifacts
     initialize_artifacts(c)

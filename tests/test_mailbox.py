@@ -411,9 +411,21 @@ class ResourceBrowser(unittest.TestCase):
             create_url="/dashboard/resources/create"
             hub_form={"kind":"hub","title":"My home lab","owner":"@user"}
             self.assertEqual(client.post(create_url,data=hub_form,headers={"Origin":"https://other.example"}).status_code,403)
+            hub_form.update({"role:creator":"assigner","role:reader":"viewer"})
             self.assertEqual(client.post(create_url,data=hub_form,headers=origin,follow_redirects=False).status_code,303)
             hub=run("SELECT * FROM shared_resources WHERE workspace=? AND title=?",("resource-user","My home lab"),True)
             self.assertEqual(hub["owner"],"@user")
+            grants=run("SELECT participant,role FROM shared_grants WHERE resource_id=? ORDER BY participant",(hub["id"],))
+            self.assertEqual(grants,[{"participant":"creator","role":"assigner"},{"participant":"reader","role":"viewer"}])
+            batch={"resource_id":hub["id"],"action":"save-roster","role:creator":"blocked","previous:creator":"assigner","role:reader":"editor","previous:reader":"viewer"}
+            self.assertEqual(client.post("/dashboard/resource-access",data=batch,headers=origin,follow_redirects=False).status_code,303)
+            self.assertEqual(client.post("/dashboard/resource-access",data=batch,headers=origin).status_code,400)
+            history=client.get("/dashboard/resource-activity/"+hub["id"])
+            self.assertIn("data-resource-activity='data-hub'",history.text)
+            self.assertIn("Granted access",history.text)
+            self.assertIn("Revoked access",history.text)
+            self.assertNotIn("user · resource-user",history.text)
+
             self.assertEqual(run("SELECT actor_kind FROM shared_activity WHERE resource_id=?",(hub["id"],),True)["actor_kind"],"user")
             self.assertIn("New hub",client.get("/dashboard/data-hub").text)
             self.assertIn("New channel",client.get("/dashboard/data-hub").text)

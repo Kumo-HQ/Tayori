@@ -19,7 +19,7 @@ def attachment_access(c, aid, owner=None, who=None):
       WHERE l.attachment_id=a.id AND r.workspace=a.workspace AND (r.creator=? OR r.assignee=?))
       OR EXISTS(SELECT 1 FROM artifact_images i JOIN shared_resources s ON s.id=i.artifact_id
         WHERE i.attachment_id=a.id AND s.workspace=a.workspace AND s.kind='artifact'
-        AND (s.owner=? OR EXISTS(SELECT 1 FROM shared_grants g WHERE g.resource_id=s.id AND g.participant=? AND g.role IN ('viewer','contributor','editor')))))""",
+        AND (s.owner=? OR EXISTS(SELECT 1 FROM shared_grants g WHERE g.resource_id=s.id AND g.participant=? AND g.role IN ('viewer','contributor','editor','assigner')))))""",
       (aid,owner,who,who,who,who,who)).fetchone()
     if not row: raise ValueError("Attachment not found")
     return row

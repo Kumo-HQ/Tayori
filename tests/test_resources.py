@@ -54,6 +54,43 @@ class SharedResources(unittest.TestCase):
         with self.assertRaises(ValueError): s.publish_channel(ch,{},0)
         self.assertEqual(s.get_channel(ch,1)["revision"]["value"],{"cpu":45})
 
+    def test_assigner_and_atomic_roster(self):
+        from tayori.core.database import db
+        # Simulate a deployed database's pre-assigner CHECK constraint and retained grant.
+        old=s.create_hub("Old hub")["id"]
+        s.grant_access(old,"reader","viewer")
+        with s.transaction(True) as c:
+            c.execute("ALTER TABLE shared_grants RENAME TO temp_grants")
+            c.execute("""CREATE TABLE shared_grants(resource_id TEXT NOT NULL,participant TEXT NOT NULL,
+                      role TEXT NOT NULL CHECK(role IN ('viewer','contributor','editor','blocked')),
+                      admin_managed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(resource_id,participant))""")
+            c.execute("INSERT INTO shared_grants SELECT * FROM temp_grants")
+            c.execute("DROP TABLE temp_grants")
+        initialize_database(lambda c:None)
+        initialize_database(lambda c:None)
+        self.assertEqual(s.list_permissions(old)["grants"][0]["role"],"viewer")
+        run("INSERT INTO participants(owner,name) VALUES (?,?)",("alice","peer"))
+        run("INSERT INTO participants(owner,name) VALUES (?,?)",("alice","extra"))
+        rid=s.admin_create("alice","channel","Shared","snapshot",grants={"creator":"assigner","reader":"viewer","peer":"assigner"})["id"]
+        self.assertEqual(s.get_channel(rid)["role"],"assigner")
+        self.assertEqual(s.publish_channel(rid,{"cpu":1},0)["version"],1)
+        s.grant_access(rid,"writer","contributor")
+        self.assertEqual(len(s.list_permissions(rid)["grants"]),4)
+        self.assertTrue(s.list_activity(rid))
+        for target,role in (("reader","editor"),("writer","assigner"),("peer","viewer"),("creator","viewer")):
+            with self.assertRaises(ValueError): s.grant_access(rid,target,role)
+        with self.assertRaises(ValueError): s.transfer_ownership(rid,"writer")
+        with self.assertRaises(ValueError): s.revoke_access(rid,"peer")
+        s.revoke_access(rid,"writer")
+        s.admin_update_roster("alice",rid,{"writer":"editor","extra":"viewer"},{"writer":"blocked","extra":"blocked"})
+        with self.assertRaises(ValueError): s.revoke_access(rid,"writer")
+        with self.assertRaises(ValueError): s.admin_update_roster("alice",rid,{"writer":"viewer","extra":"editor"},{"writer":"editor","extra":"blocked"})
+        self.assertEqual({g["participant"]:g["role"] for g in s.list_permissions(rid)["grants"]}["writer"],"editor")
+        identity.set("writer")
+        with self.assertRaises(ValueError): s.grant_access(rid,"reader","editor")
+        workspace.set("bob"); identity.set("creator")
+        with self.assertRaises(ValueError): s.grant_access(rid,"reader","editor")
+
     def test_artifact_and_orphan(self):
         rid=s.create_artifact("<script>test</script>")["id"]
         s.update_artifact(rid,"<h1>Home</h1>",0)

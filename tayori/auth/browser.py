@@ -119,7 +119,8 @@ def install(app, run, db):
         kind=field("kind")
         try:
             resources.admin_create(user["id"],kind,field("title"),field("mode") or None,
-                                   field("hub_id") or None,field("owner",resources.USER_OWNER))
+                                   field("hub_id") or None,field("owner",resources.USER_OWNER),
+                                   {k[5:]:v[0] for k,v in data.items() if k.startswith("role:")})
         except ValueError as exc:
             raise HTTPException(400,str(exc)) from exc
         return RedirectResponse("/dashboard/artifacts" if kind=="artifact" else "/dashboard/data-hub",303)
@@ -131,8 +132,13 @@ def install(app, run, db):
         if not user: raise HTTPException(401)
         data=parse_qs((await request.body()).decode())
         try:
-            result=resources.admin_change(user["id"],data.get("resource_id",[""])[0],
-                data.get("participant",[""])[0],data.get("action",[""])[0],data.get("role",[""])[0])
+            if data.get("action",[""])[0]=="save-roster":
+                result=resources.admin_update_roster(user["id"],data.get("resource_id",[""])[0],
+                    {k[5:]:v[0] for k,v in data.items() if k.startswith("role:")},
+                    {k[9:]:v[0] for k,v in data.items() if k.startswith("previous:")})
+            else:
+                result=resources.admin_change(user["id"],data.get("resource_id",[""])[0],
+                    data.get("participant",[""])[0],data.get("action",[""])[0],data.get("role",[""])[0])
         except ValueError as exc:
             raise HTTPException(400,str(exc)) from exc
         row=run("SELECT kind FROM shared_resources WHERE workspace=? AND id=?",(user["id"],result["resource_id"]),True)
@@ -146,7 +152,8 @@ def install(app, run, db):
             try: row=resources.resource(c,user["id"],rid)
             except ValueError as exc: raise HTTPException(404,"Resource not available") from exc
             events=[dict(x) for x in c.execute("SELECT * FROM shared_activity WHERE resource_id=? ORDER BY seq DESC LIMIT 50",(rid,))]
-        return page(resource_views.activity_page(row,events),headers={"Cache-Control":"no-store"})
+            directory={p["name"]:dict(p) for p in c.execute("SELECT name,display_name,provider FROM participants WHERE owner=?",(user["id"],))}
+        return page(resource_views.activity_page(row,events,directory),dashboard=True,headers={"Cache-Control":"no-store"})
 
     from ..artifacts.web import install as install_artifacts
     install_artifacts(app,current,origin,page)

@@ -9,9 +9,10 @@ from typing import Literal, Any
 from ..core.database import db
 from ..core.identity import identity, workspace, participants
 
-Role = Literal["viewer", "contributor", "editor"]
+Role = Literal["viewer", "contributor", "editor", "assigner"]
+GRANT_ROLES = ("viewer", "contributor", "editor", "assigner")
 Kind = Literal["hub", "channel", "artifact"]
-LEVEL = {"blocked": 0, "viewer": 1, "contributor": 2, "editor": 3, "owner": 4}
+LEVEL = {"blocked": 0, "viewer": 1, "contributor": 2, "editor": 3, "assigner": 3, "owner": 4}
 MAX_VALUE = 128 * 1024
 MAX_RECORDS = 10000
 MAX_RESOURCES = 250
@@ -101,10 +102,15 @@ def create(kind,title,mode=None,hub_id=None):
         return _create(c,scope,actor,kind,title,mode,hub_id)
 
 
-def admin_create(scope,kind,title,mode=None,hub_id=None,owner=USER_OWNER):
+def admin_create(scope,kind,title,mode=None,hub_id=None,owner=USER_OWNER,grants=None):
     """Create in the authenticated browser user's workspace. Private by default."""
     with transaction(True) as c:
-        return _create(c,scope,scope,kind,title,mode,hub_id,admin=True,owner=owner)
+        created=_create(c,scope,scope,kind,title,mode,hub_id,admin=True,owner=owner)
+        for target,role in (grants or {}).items():
+            if role not in (*GRANT_ROLES,"blocked"): raise ValueError("Invalid role")
+            if target!=owner and role!="blocked":
+                change_access(c,scope,scope,created["id"],target,"grant",role,admin=True)
+        return created
 
 
 def owner_exists(c,scope,owner):
@@ -139,15 +145,25 @@ def create_artifact(title: str) -> dict:
 def permissions(c,r):
     return {"resource_id":r["id"],"owner":r["owner"],"grants":[dict(x) for x in c.execute("SELECT participant,role,admin_managed FROM shared_grants WHERE resource_id=? ORDER BY participant",(r["id"],))]}
 
+def require_access_manager(c,scope,rid,actor):
+    r=resource(c,scope,rid)
+    if effective(c,r,actor) not in ("owner","assigner"):
+        raise ValueError("Resource not found or not accessible")
+    return r
+
+
 def list_permissions(resource_id: str) -> dict:
-    """Inspect permissions for a Tayori resource you own."""
+    """Inspect permissions for a Tayori resource you own or manage as assigner."""
     with transaction() as c:
         scope,actor=principal(c)
-        return permissions(c,require(c,scope,resource_id,actor,4))
+        return permissions(c,require_access_manager(c,scope,resource_id,actor))
 
 def change_access(c,scope,actor,rid,target,action,role=None,admin=False):
     from ..artifacts.bindings import invalidate
-    r=resource(c,scope,rid) if admin else require(c,scope,rid,actor,4)
+    r=resource(c,scope,rid) if admin else require_access_manager(c,scope,rid,actor)
+    delegated=not admin and effective(c,r,actor)=="assigner"
+    if delegated and (action=="transfer" or target==actor or role=="assigner"):
+        raise ValueError("Assigner cannot transfer ownership, modify self, or appoint another assigner")
     if action not in ("grant","revoke","transfer"): raise ValueError("Invalid permission action")
     if target==r["owner"]:
         if not (admin and action=="revoke"): raise ValueError("Target is already the owner")
@@ -158,6 +174,8 @@ def change_access(c,scope,actor,rid,target,action,role=None,admin=False):
         raise ValueError("User ownership can only be assigned in the dashboard")
     if action!="revoke" and target!=USER_OWNER and not registered(c,scope,target): raise ValueError("Participant unavailable")
     existing=c.execute("SELECT admin_managed,role FROM shared_grants WHERE resource_id=? AND participant=?",(rid,target)).fetchone()
+    if delegated and existing and existing["role"]=="assigner":
+        raise ValueError("Assigner cannot modify another assigner")
     if not admin and existing and existing["admin_managed"]:
         raise ValueError("Permission controlled by the Tayori user")
     if action=="transfer":
@@ -167,7 +185,7 @@ def change_access(c,scope,actor,rid,target,action,role=None,admin=False):
         # Former owner receives no automatic grant: the new owner can explicitly grant one.
         audit(c,r,actor,"ownership_transferred",{"previous":r["owner"],"target":target},admin)
     else:
-        if action=="grant" and role not in ("viewer","contributor","editor"): raise ValueError("Invalid role")
+        if action=="grant" and role not in GRANT_ROLES: raise ValueError("Invalid role")
         role=role if action=="grant" else "blocked"
         if action=="revoke": invalidate(c,rid,target)
         c.execute("INSERT INTO shared_grants VALUES(?,?,?,?) ON CONFLICT(resource_id,participant) DO UPDATE SET role=excluded.role,admin_managed=excluded.admin_managed",
@@ -176,13 +194,13 @@ def change_access(c,scope,actor,rid,target,action,role=None,admin=False):
     return permissions(c,resource(c,scope,rid))
 
 def grant_access(resource_id: str, participant: str, role: Role) -> dict:
-    """As resource owner, grant or change a registered participant's viewer, contributor or editor access. Admin-controlled grants cannot be overridden."""
+    """Owner or assigner: grant or change a registered participant's access. Owners may appoint assigners; assigners may only grant viewer, contributor or editor, never alter user-managed grants, themselves, other assigners or ownership."""
     with transaction(True) as c:
         scope,actor=principal(c)
         return change_access(c,scope,actor,resource_id,participant,"grant",role)
 
 def revoke_access(resource_id: str, participant: str) -> dict:
-    """As resource owner, revoke a participant's access immediately. Cannot revoke the owner or override a user-controlled grant."""
+    """Owner or assigner: revoke access immediately. Assigners cannot revoke themselves, other assigners, the owner or user-managed grants."""
     with transaction(True) as c:
         scope,actor=principal(c)
         return change_access(c,scope,actor,resource_id,participant,"revoke")
@@ -194,10 +212,10 @@ def transfer_ownership(resource_id: str, participant: str) -> dict:
         return change_access(c,scope,actor,resource_id,participant,"transfer")
 
 def list_activity(resource_id: str, before: int | None=None) -> list[dict]:
-    """As resource owner, inspect up to 50 recent audit events; use the oldest seq as before for more."""
+    """As resource owner or assigner, inspect up to 50 recent audit events; use the oldest seq as before for more."""
     with transaction() as c:
         scope,actor=principal(c)
-        require(c,scope,resource_id,actor,4)
+        require_access_manager(c,scope,resource_id,actor)
         return [dict(r)|{"detail":json.loads(r["detail"])} for r in c.execute("SELECT * FROM shared_activity WHERE resource_id=? AND (? IS NULL OR seq<?) ORDER BY seq DESC LIMIT 50",(resource_id,before,before))]
 
 def check_storage(c,scope):
@@ -311,6 +329,23 @@ def admin_resources(scope):
 def admin_change(scope,rid,target,action,role=None):
     with transaction(True) as c:
         return change_access(c,scope,scope,rid,target,action,role,admin=True)
+
+def admin_update_roster(scope,rid,roles,previous):
+    """Save changed rows atomically; never overwrite grants changed since the form loaded."""
+    with transaction(True) as c:
+        r=resource(c,scope,rid)
+        if set(roles)!=set(previous): raise ValueError("Invalid roster")
+        for target,role in roles.items():
+            if role not in (*GRANT_ROLES,"blocked") or previous[target] not in (*GRANT_ROLES,"blocked"):
+                raise ValueError("Invalid role")
+            if role==previous[target]: continue
+            if target==r["owner"] or not registered(c,scope,target): raise ValueError("Participant unavailable or owner changed")
+            row=c.execute("SELECT role FROM shared_grants WHERE resource_id=? AND participant=?",(rid,target)).fetchone()
+            if (row["role"] if row else "blocked")!=previous[target]:
+                raise ValueError("Permissions changed; reload and retry")
+            change_access(c,scope,scope,rid,target,"revoke" if role=="blocked" else "grant",role,admin=True)
+        return permissions(c,resource(c,scope,rid))
+
 
 def remove_participant(c,scope,name):
     """Called in the existing participant-removal transaction: prevent name reuse from reclaiming grants or ownership."""
