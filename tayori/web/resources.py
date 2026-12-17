@@ -48,14 +48,14 @@ def create_form(kind, entries, directory):
     channel_fields=""
     if kind=="channel":
         hubs="".join(f"<option value='{e(r['id'])}'>{e(r['title'])}</option>" for entry in entries if (r:=entry["resource"])["kind"]=="hub")
-        channel_fields=f"""<label>Data type<select name='mode'><option value='snapshot'>Snapshot · Latest state</option><option value='collection'>Collection · Accumulating records</option></select></label>
-        <label>Parent hub<select name='hub_id'><option value=''>Standalone channel</option>{hubs}</select></label>"""
+        channel_fields=f"""<label>Data type<select name='mode' aria-label='Data type'><option value='snapshot'>Snapshot · Latest state</option><option value='collection'>Collection · Accumulating records</option></select></label>
+        <label>Parent hub<select name='hub_id' aria-label='Parent hub'><option value=''>Standalone channel</option>{hubs}</select></label>"""
     return f"""<details class='participant-card resource-create'><summary class='participant-row'>
         <span class='participant-identity'><strong>{PLUS} New {label.lower()}</strong></span><span class='edit-chevron' aria-hidden='true'>{CHEVRON}</span></summary>
         <div class='participant-body'><form method='post' action='/dashboard/resources/create' class='profile-form'>
         <input type='hidden' name='kind' value='{kind}'><div class='profile-fields'>
         <label>{label} name<input name='title' required maxlength='120' placeholder='{label} name'></label>
-        <label>Owner<select name='owner'>{options}</select></label>{channel_fields}</div>
+        <label>Owner<select name='owner' aria-label='Owner'>{options}</select></label>{channel_fields}</div>
         <details class='resource-create-access'><summary>Initial agent access</summary>
         <p class='muted'>Choose access for any number of agents. The selected owner automatically has full control.</p>{roster(directory,creating=True)}</details>
         <div class='profile-actions'><button type='submit'>{PLUS} Create {label.lower()}</button></div></form></div></details>"""
