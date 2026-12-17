@@ -32,8 +32,8 @@ def entry(c, artifact_id, alias):
 def available(c, a, ch, b):
     return (b["status"]=="approved" and a["owner"] is not None
             and a["owner"]==b["artifact_owner"] and ch["owner"]==b["channel_owner"]
-            and ch["owner"] is not None and r.registered(c,a["workspace"],a["owner"])
-            and r.registered(c,a["workspace"],ch["owner"])
+            and ch["owner"] is not None and r.owner_exists(c,a["workspace"],a["owner"])
+            and r.owner_exists(c,a["workspace"],ch["owner"])
             and r.LEVEL[r.effective(c,ch,a["owner"])]>=1)
 
 def describe(c,a,ch,b,full=False):
@@ -99,7 +99,7 @@ def change(c,scope,actor,artifact_id,alias,expected_revision,action,admin=False)
     if action=="approve":
         if b["admin_managed"] and not admin: raise ValueError("Binding controlled by the Tayori user")
         # Never silently reactivate a revoked proposal or consent for a different owner.
-        if b["status"]!="pending" or a["owner"]!=b["artifact_owner"] or not a["owner"] or not ch["owner"] or not r.registered(c,scope,a["owner"]) or not r.registered(c,scope,ch["owner"]) or r.LEVEL[r.effective(c,ch,a["owner"])]<1:
+        if b["status"]!="pending" or a["owner"]!=b["artifact_owner"] or ch["owner"]!=b["channel_owner"] or not a["owner"] or not ch["owner"] or not r.owner_exists(c,scope,a["owner"]) or not r.owner_exists(c,scope,ch["owner"]) or r.LEVEL[r.effective(c,ch,a["owner"])]<1:
             raise ValueError("Binding must be pending and the artifact owner must retain channel read access")
     status="approved" if action=="approve" else "revoked"
     c.execute("""UPDATE artifact_bindings SET status=?,revision=revision+1,artifact_owner=?,channel_owner=?,

@@ -17,6 +17,8 @@ MAX_RECORDS = 10000
 MAX_RESOURCES = 250
 MAX_OPERATIONS = 2000
 HISTORY = 50
+# Reserved browser-user owner, never a valid MCP participant name.
+USER_OWNER = "@user"
 
 @contextmanager
 def transaction(write=False):
@@ -31,7 +33,7 @@ def registered(c, scope, name):
 
 def principal(c):
     scope, actor = workspace.get(), identity.get()
-    if not registered(c,scope,actor):
+    if actor==USER_OWNER or not registered(c,scope,actor):
         raise ValueError("Participant unavailable")
     return scope, actor
 
@@ -65,20 +67,49 @@ def encode(value):
         raise ValueError("Invalid JSON payload") from exc
     return raw
 
-def create(kind,title,mode=None,hub_id=None):
+def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=None):
     title = title.strip()
     if not title or len(title)>120: raise ValueError("Title must contain 1–120 characters")
+    reject(title)
+    if kind not in ("hub","channel","artifact"): raise ValueError("Invalid resource kind")
+    if kind=="channel":
+        if mode not in ("snapshot","collection"): raise ValueError("Invalid channel mode")
+        if hub_id:
+            if admin:
+                if resource(c,scope,hub_id)["kind"]!="hub": raise ValueError("Invalid hub")
+            else:
+                require(c,scope,hub_id,actor,3,"hub")
+    elif mode is not None or hub_id:
+        raise ValueError("Only channels have a mode or parent hub")
+    if admin:
+        if owner != USER_OWNER and not registered(c,scope,owner): raise ValueError("Participant unavailable")
+    else:
+        owner=actor
+    if c.execute("SELECT count(*) FROM shared_resources WHERE workspace=?",(scope,)).fetchone()[0]>=MAX_RESOURCES:
+        raise ValueError("Workspace resource limit reached")
+    rid=str(uuid.uuid4())
+    c.execute("INSERT INTO shared_resources(id,workspace,kind,owner,title,mode,hub_id) VALUES (?,?,?,?,?,?,?)",
+              (rid,scope,kind,owner,title,mode,hub_id))
+    r=resource(c,scope,rid)
+    audit(c,r,actor,"created",{"owner":owner},admin)
+    return public(r,"owner")
+
+
+def create(kind,title,mode=None,hub_id=None):
     with transaction(True) as c:
-        scope, actor = principal(c)
-        if hub_id: require(c,scope,hub_id,actor,3,"hub")
-        if c.execute("SELECT count(*) FROM shared_resources WHERE workspace=?",(scope,)).fetchone()[0]>=MAX_RESOURCES:
-            raise ValueError("Workspace resource limit reached")
-        rid = str(uuid.uuid4())
-        c.execute("INSERT INTO shared_resources(id,workspace,kind,owner,title,mode,hub_id) VALUES (?,?,?,?,?,?,?)",
-                  (rid,scope,kind,actor,title,mode,hub_id))
-        r = resource(c,scope,rid)
-        audit(c,r,actor,"created")
-        return public(r,"owner")
+        scope,actor=principal(c)
+        return _create(c,scope,actor,kind,title,mode,hub_id)
+
+
+def admin_create(scope,kind,title,mode=None,hub_id=None,owner=USER_OWNER):
+    """Create in the authenticated browser user's workspace. Private by default."""
+    with transaction(True) as c:
+        return _create(c,scope,scope,kind,title,mode,hub_id,admin=True,owner=owner)
+
+
+def owner_exists(c,scope,owner):
+    return owner==USER_OWNER or bool(owner and registered(c,scope,owner))
+
 
 def public(r,role):
     result={k:v for k,v in r.items() if k!="workspace"} | {"role":role}
@@ -123,7 +154,9 @@ def change_access(c,scope,actor,rid,target,action,role=None,admin=False):
         c.execute("UPDATE shared_resources SET owner=NULL WHERE id=?",(rid,))
         invalidate(c,rid)
         audit(c,r,actor,"owner_revoked",{"target":target},True)
-    if action!="revoke" and not registered(c,scope,target): raise ValueError("Participant unavailable")
+    if target==USER_OWNER and not (admin and action=="transfer"):
+        raise ValueError("User ownership can only be assigned in the dashboard")
+    if action!="revoke" and target!=USER_OWNER and not registered(c,scope,target): raise ValueError("Participant unavailable")
     existing=c.execute("SELECT admin_managed,role FROM shared_grants WHERE resource_id=? AND participant=?",(rid,target)).fetchone()
     if not admin and existing and existing["admin_managed"]:
         raise ValueError("Permission controlled by the Tayori user")

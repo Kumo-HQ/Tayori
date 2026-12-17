@@ -65,6 +65,12 @@ class LiveBrowser(unittest.TestCase):
                 r.publish_channel_records(col,{"1":{"title":"First event"}},"batch1")
                 app=FastAPI()
                 web.install(app,lambda request:{"id":"test"},lambda request:None,page)
+                from tayori.web.views import dashboard
+                @app.get("/dashboard/{tab_name}")
+                def dashboard_demo(tab_name):
+                    return dashboard({"email":"user@example.test"},[
+                        {"name":"owner","display_name":"Owner assistant","provider":"other","active":True}
+                    ],[],"http://localhost","",r.admin_resources("test"))
                 server=uvicorn.Server(uvicorn.Config(app,log_level="critical",lifespan="off"))
                 thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True)
                 thread.start()
@@ -114,6 +120,30 @@ class LiveBrowser(unittest.TestCase):
                             expect(screen.locator("#artifact-frame")).to_be_visible()
                             self.assertEqual(external,[])
                             if os.getenv("ARTIFACT_SCREENSHOT"): screen.screenshot(path=os.environ["ARTIFACT_SCREENSHOT"])
+                            # Actual dashboard markup and its responsive native form controls.
+                            screen.set_viewport_size({"width":1200,"height":820})
+                            screen.goto(f"http://127.0.0.1:{port}/dashboard/data-hub")
+                            expect(screen.locator("#data-hub")).to_be_visible()
+                            screen.get_by_text("New hub",exact=True).click()
+                            hub_form=screen.locator("#data-hub .resource-create").first
+                            expect(hub_form.get_by_label("Hub name")).to_be_visible()
+                            expect(hub_form.get_by_label("Owner")).to_have_value("@user")
+                            hub_form.get_by_label("Owner").select_option("owner")
+                            expect(hub_form.get_by_label("Owner")).to_have_value("owner")
+                            screen.get_by_text("New channel",exact=True).click()
+                            channel_form=screen.locator("#data-hub .resource-create").nth(1)
+                            channel_form.get_by_label("Data type").select_option("collection")
+                            expect(channel_form.get_by_label("Data type")).to_have_value("collection")
+                            screen.set_viewport_size({"width":390,"height":844})
+                            screen.evaluate("document.documentElement.dataset.theme='dark'")
+                            expect(channel_form.get_by_label("Parent hub")).to_be_visible()
+                            self.assertLessEqual(screen.evaluate("document.documentElement.scrollWidth"),390)
+                            screen.locator("nav [data-view=artifacts]").click()
+                            expect(screen.locator("#artifacts")).to_be_visible()
+                            screen.get_by_text("New artifact",exact=True).click()
+                            expect(screen.get_by_label("Artifact name")).to_be_visible()
+                            expect(screen.locator("#artifacts").get_by_label("Owner").first).to_have_value("@user")
+
                         finally: browser.close()
                 finally:
                     server.should_exit=True

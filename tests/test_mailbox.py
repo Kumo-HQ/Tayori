@@ -407,6 +407,57 @@ class ResourceBrowser(unittest.TestCase):
             payload={"resource_id":rid,"participant":"reader","action":"grant","role":"editor"}
             self.assertEqual(client.post("/dashboard/resource-access",data=payload,headers={"Origin":os.getenv("PUBLIC_URL","http://localhost:8000").rstrip("/")}).status_code,401)
             client.cookies.set("bridge_session","session")
+            origin={"Origin":os.getenv("PUBLIC_URL","http://localhost:8000").rstrip("/")}
+            create_url="/dashboard/resources/create"
+            hub_form={"kind":"hub","title":"My home lab","owner":"@user"}
+            self.assertEqual(client.post(create_url,data=hub_form,headers={"Origin":"https://other.example"}).status_code,403)
+            self.assertEqual(client.post(create_url,data=hub_form,headers=origin,follow_redirects=False).status_code,303)
+            hub=run("SELECT * FROM shared_resources WHERE workspace=? AND title=?",("resource-user","My home lab"),True)
+            self.assertEqual(hub["owner"],"@user")
+            self.assertEqual(run("SELECT actor_kind FROM shared_activity WHERE resource_id=?",(hub["id"],),True)["actor_kind"],"user")
+            self.assertIn("New hub",client.get("/dashboard/data-hub").text)
+            self.assertIn("New channel",client.get("/dashboard/data-hub").text)
+            self.assertIn("New artifact",client.get("/dashboard/artifacts").text)
+            self.assertEqual(client.post(create_url,data={"kind":"channel","title":"Metrics","mode":"snapshot","hub_id":hub["id"],"owner":"creator"},headers=origin,follow_redirects=False).status_code,303)
+            channel=run("SELECT * FROM shared_resources WHERE workspace=? AND title=?",("resource-user","Metrics"),True)
+            self.assertEqual(channel["owner"],"creator")
+            self.assertEqual(channel["hub_id"],hub["id"])
+            self.assertEqual(client.post(create_url,data={"kind":"artifact","title":"My dashboard"},headers=origin,follow_redirects=False).status_code,303)
+            artifact=run("SELECT * FROM shared_resources WHERE workspace=? AND title=?",("resource-user","My dashboard"),True)
+            self.assertEqual(artifact["owner"],"@user")
+            self.assertEqual(client.get("/dashboard/artifact/"+artifact["id"]).status_code,200)
+            self.assertEqual(client.post(create_url,data={"kind":"channel","title":"bad","mode":"invalid"},headers=origin).status_code,400)
+            self.assertEqual(client.post(create_url,data={"kind":"hub","title":"bad","owner":"missing"},headers=origin).status_code,400)
+            self.assertEqual(client.post(create_url,data={"kind":"channel","title":"bad","mode":"snapshot","hub_id":artifact["id"]},headers=origin).status_code,400)
+            with resources.transaction(True) as c:
+                c.execute("INSERT INTO shared_resources(id,workspace,kind,owner,title) VALUES ('foreign-hub','other','hub','@user','Foreign')")
+            self.assertEqual(client.post(create_url,data={"kind":"channel","title":"bad","mode":"snapshot","hub_id":"foreign-hub"},headers=origin).status_code,400)
+            scope=workspace.set("resource-user")
+            actor=identity.set("creator")
+            try:
+                self.assertNotIn(hub["id"],[x["id"] for x in resources.list_resources()])
+                self.assertIn(channel["id"],[x["id"] for x in resources.list_resources()])
+                with self.assertRaises(ValueError): resources.get_artifact(artifact["id"])
+                resources.admin_change("resource-user",artifact["id"],"creator","grant","editor")
+                self.assertEqual(resources.update_artifact(artifact["id"],"<h1>Test</h1>",0)["version"],1)
+                with self.assertRaises(ValueError): resources.transfer_ownership(artifact["id"],"creator")
+                resources.admin_change("resource-user",artifact["id"],"creator","transfer")
+                self.assertEqual(resources.get_artifact(artifact["id"])["owner"],"creator")
+                resources.admin_change("resource-user",artifact["id"],"@user","transfer")
+                self.assertEqual(run("SELECT owner FROM shared_resources WHERE id=?",(artifact["id"],),True)["owner"],"@user")
+                user_channel=resources.admin_create("resource-user","channel","User channel","snapshot")["id"]
+                resources.admin_change("resource-user",user_channel,"creator","grant","contributor")
+                resources.publish_channel(user_channel,{"cpu":23},0)
+                from tayori.artifacts import bindings
+                agent_artifact=resources.create_artifact("Agent dashboard")["id"]
+                proposed=bindings.bind_artifact_channel(agent_artifact,"metrics",user_channel,{"cpu":"cpu"})
+                self.assertEqual(proposed["status"],"pending")
+                approved=bindings.admin_change("resource-user",agent_artifact,"metrics",proposed["revision"],"approve")
+                self.assertEqual(approved["status"],"approved")
+                self.assertEqual(bindings.get_artifact_data(agent_artifact)["bindings"]["metrics"]["data"]["cpu"],23)
+            finally:
+                identity.reset(actor)
+                workspace.reset(scope)
             self.assertEqual(client.post("/dashboard/resource-access",data=payload,headers={"Origin":"https://other.example"}).status_code,403)
             self.assertEqual(client.post("/dashboard/resource-access",data=payload,headers={"Origin":os.getenv("PUBLIC_URL","http://localhost:8000").rstrip("/")},follow_redirects=False).status_code,303)
             page=client.get("/dashboard/artifacts")
@@ -419,6 +470,7 @@ class ResourceBrowser(unittest.TestCase):
             self.assertIn("sandbox='allow-scripts'",client.get(url).text)
             self.assertEqual(client.get(url+"/state").status_code,200)
             client.cookies.clear()
+            self.assertEqual(client.post(create_url,data=hub_form,headers=origin).status_code,401)
             self.assertEqual(client.get(url+"/state").status_code,401)
 
 

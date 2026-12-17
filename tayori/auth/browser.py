@@ -109,6 +109,21 @@ def install(app, run, db):
         items=frontend.participant_items(rows)
         return frontend.dashboard(user,rows,requests,public,items,resources.admin_resources(user["id"]))
 
+    @app.post("/dashboard/resources/create")
+    async def create_resource(request:Request):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        data=parse_qs((await request.body()).decode())
+        def field(name,default=""): return data.get(name,[default])[0]
+        kind=field("kind")
+        try:
+            resources.admin_create(user["id"],kind,field("title"),field("mode") or None,
+                                   field("hub_id") or None,field("owner",resources.USER_OWNER))
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from exc
+        return RedirectResponse("/dashboard/artifacts" if kind=="artifact" else "/dashboard/data-hub",303)
+
     @app.post("/dashboard/resource-access")
     async def manage_resource_access(request:Request):
         origin(request)
