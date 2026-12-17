@@ -43,6 +43,47 @@ class Artifacts(unittest.TestCase):
         identity.set("producer")
         return b.approve_artifact_binding(self.a,"metrics",1)
 
+    def test_schema_binding_discovery_and_compatibility(self):
+        schema={"type":"object","properties":{"system":{"type":"object","properties":{"cpu":{"type":"number"},"secret":{"type":"string"}}}}}
+        identity.set("producer")
+        r.set_channel_schema(self.ch,schema,0)
+        identity.set("creator")
+        self.assertEqual(r.get_channel_schema(self.ch)["bindable_fields"],{"system.cpu":["number"],"system.secret":["string"]})
+        with self.assertRaisesRegex(ValueError,"declared scalar"):
+            b.bind_artifact_channel(self.a,"invalid",self.ch,{"x":"system"})
+        self.assertEqual(self.propose()["status"],"pending")
+        self.assertEqual(self.approve()["output_types"],{"cpu":["number"]})
+        identity.set("producer")
+        with self.assertRaisesRegex(ValueError,"declared scalar"):
+            r.set_channel_schema(self.ch,{"type":"object","properties":{}},1)
+        with self.assertRaisesRegex(ValueError,"alter the type"):
+            r.set_channel_schema(self.ch,{"type":"object","properties":{"system":{"type":"object","properties":{"cpu":{"type":"integer"}}}}},1)
+        r.publish_channel(self.ch,{"system":{"cpu":73,"secret":"private"}},1)
+        identity.set("creator")
+        self.assertEqual(b.get_artifact_data(self.a)["bindings"]["metrics"]["data"],{"cpu":73})
+        r.grant_access(self.a,"viewer","viewer")
+        identity.set("viewer")
+        with self.assertRaises(ValueError): r.get_channel_schema(self.ch)
+        description=b.list_artifact_bindings(artifact_id=self.a)[0]
+        self.assertEqual(description["output_types"],{"cpu":["number"]})
+        self.assertNotIn("fields",description)
+
+    def test_user_schema_binding_picker(self):
+        schema={"type":"object","properties":{"cpu":{"type":"number"}}}
+        ch=r.admin_create("alice","channel","User metrics","snapshot",schema=schema)["id"]
+        a=r.admin_create("alice","artifact","User artifact")["id"]
+        r.admin_change("alice",ch,"producer","grant","contributor")
+        r.admin_change("alice",a,"viewer","grant","viewer")
+        self.assertEqual(b.admin_schema_sources("alice",a)[0]["fields"],{"cpu":["number"]})
+        with self.assertRaises(ValueError): b.admin_bind_schema("alice",a,ch,"metrics",{"cpu":"cpu"},0)
+        with self.assertRaises(ValueError): b.admin_bind_schema("alice",a,self.ch,"metrics",{"cpu":"cpu"},1)
+        self.assertEqual(b.admin_bind_schema("alice",a,ch,"metrics",{"cpu":"cpu"},1)["status"],"approved")
+        identity.set("producer")
+        r.publish_channel(ch,{"cpu":81},0)
+        identity.set("viewer")
+        self.assertEqual(b.get_artifact_data(a)["bindings"]["metrics"]["data"],{"cpu":81})
+        with self.assertRaises(ValueError): r.get_channel_schema(ch)
+
     def test_consent_and_collaboration(self):
         r.grant_access(self.a,"editor","editor")
         r.grant_access(self.a,"viewer","viewer")

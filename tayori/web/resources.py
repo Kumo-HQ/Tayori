@@ -8,6 +8,7 @@ def e(value):
 
 PLUS = """<svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' aria-hidden='true'><path d='M12 5v14M5 12h14'/></svg>"""
 CHEVRON = """<svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' aria-hidden='true'><path d='m6 9 6 6 6-6' stroke-linecap='round' stroke-linejoin='round'/></svg>"""
+SCHEMA_EXAMPLE = json.dumps({"type":"object","properties":{"cpu":{"type":"number","minimum":0,"maximum":100}},"required":["cpu"],"additionalProperties":False},indent=2)
 ROLES=(("blocked","No access"),("viewer","Viewer"),("contributor","Contributor"),("editor","Editor"),("assigner","Assigner"))
 
 def person_label(name,directory):
@@ -42,11 +43,37 @@ def roster(directory,grants=None,owner=None,creating=False):
             <select name='role:{e(name)}' aria-label='Permission for {e(person_label(name,directory))}'>{options}</select></div></div>""")
     return "<div class='resource-roster'>"+("".join(lines) or "<p class='muted'>No connected agents yet.</p>")+"</div>"
 
+def schema_input(value="",label="JSON Schema (optional)"):
+    return f"""<label class='schema-input'>{e(label)}<textarea name='schema' rows='9' maxlength='16384' spellcheck='false' placeholder='{e(SCHEMA_EXAMPLE)}'>{e(value)}</textarea></label>
+    <small>Draft 2020-12 · Leave blank for flexible JSON. For collections, define one record, not the entire list.</small>"""
+
+def schema_editor(r,contract,history):
+    schema=contract["schema"]
+    revision=contract["schema_version"]
+    field_rows="".join(f"<div class='schema-field'><code>{e(path)}</code><small>{e(' / '.join(types))}</small></div>" for path,types in contract["bindable_fields"].items())
+    history_rows="".join(f"<a class='schema-field' href='/dashboard/channel-schema/{e(r['id'])}?version={item['version']}'><span>Revision {item['version']} · {'Enforced' if item['enforced'] else 'Flexible'}</span><small>{e(item['created'])} UTC</small></a>" for item in history)
+    return f"""<details class='resource-schema'><summary>Data schema · {'Enforced' if schema is not None else 'Flexible JSON'}</summary>
+        <form method='post' action='/dashboard/channel-schema' class='profile-form schema-form'>
+        <input type='hidden' name='channel_id' value='{e(r['id'])}'><input type='hidden' name='schema_version' value='{revision}'>
+        {schema_input(json.dumps(schema,indent=2,ensure_ascii=False) if schema is not None else "")}
+        <div class='profile-actions'><button type='submit'>Save schema</button></div></form>
+        {f"<h3>Bindable fields</h3><div class='schema-fields'>{field_rows}</div>" if field_rows else ""}
+        {f"<details class='schema-history'><summary>Schema history ({len(history)})</summary><div class='schema-fields'>{history_rows}</div></details>" if history_rows else ""}
+        </details>"""
+
+def schema_revision_page(r,contract):
+    return f"""<section data-resource-activity='data-hub'><a class='resource-back' href='/dashboard/data-hub'>← Data Hub</a>
+    <h1>{e(r['title'])}</h1><div class='panel'><h2>Schema revision {contract['schema_version']}</h2>
+    <p class='muted'>{e(contract['created'] or '')} · {'Enforced' if contract['schema'] is not None else 'Flexible JSON'}</p>
+    <pre>{e(json.dumps(contract['schema'],indent=2,ensure_ascii=False))}</pre></div></section>"""
+
 def create_form(kind, entries, directory):
     label={"hub":"Hub","channel":"Channel","artifact":"Artifact"}[kind]
     options="<option value='@user'>You (workspace user)</option>"+options_for(directory)
     channel_fields=""
+    schema_fields=""
     if kind=="channel":
+        schema_fields=f"<details class='resource-create-access'><summary>Optional data schema</summary>{schema_input()}</details>"
         hubs="".join(f"<option value='{e(r['id'])}'>{e(r['title'])}</option>" for entry in entries if (r:=entry["resource"])["kind"]=="hub")
         channel_fields=f"""<label>Data type<select name='mode' aria-label='Data type'><option value='snapshot'>Snapshot · Latest state</option><option value='collection'>Collection · Accumulating records</option></select></label>
         <label>Parent hub<select name='hub_id' aria-label='Parent hub'><option value=''>Standalone channel</option>{hubs}</select></label>"""
@@ -55,7 +82,7 @@ def create_form(kind, entries, directory):
         <div class='participant-body'><form method='post' action='/dashboard/resources/create' class='profile-form'>
         <input type='hidden' name='kind' value='{kind}'><div class='profile-fields'>
         <label>{label} name<input name='title' required maxlength='120' placeholder='{label} name'></label>
-        <label>Owner<select name='owner' aria-label='Owner'>{options}</select></label>{channel_fields}</div>
+        <label>Owner<select name='owner' aria-label='Owner'>{options}</select></label>{channel_fields}</div>{schema_fields}
         <details class='resource-create-access'><summary>Initial agent access</summary>
         <p class='muted'>Choose access for any number of agents. The selected owner automatically has full control.</p>{roster(directory,creating=True)}</details>
         <div class='profile-actions'><button type='submit'>{PLUS} Create {label.lower()}</button></div></form></div></details>"""
@@ -86,12 +113,15 @@ def section(kind, entries, participants):
             ownership+=f"""<form method='post' action='/dashboard/resource-access' class='profile-actions'>
             <input type='hidden' name='resource_id' value='{rid}'><input type='hidden' name='participant' value='{e(owner)}'>
             <button class='danger-outline' name='action' value='revoke' onclick="return confirm('Revoke the owner? This resource remains available to you.')">Revoke owner</button></form>"""
+        contract=entry.get("contract")
+        schema_box=schema_editor(r,contract,entry.get("schema_history",[])) if contract is not None else ""
+        schema_status=(" · Schema enforced" if contract["schema"] is not None else " · Flexible JSON") if contract is not None else ""
         view_link=f"<a class='primary' href='/dashboard/artifact/{rid}'>Open dashboard</a>" if r["kind"]=="artifact" else ""
         rows.append(f"""<details class='participant-card resource-card'><summary class='participant-row'>
-        <span class='participant-identity'><strong>{e(r['title'])}</strong><small>{e(r['mode'] or r['kind']).title()} · Owner: {e(person_label(owner,directory))} · {count} agent{'s' if count!=1 else ''}</small></span>
+        <span class='participant-identity'><strong>{e(r['title'])}</strong><small>{e(r['mode'] or r['kind']).title()} · Owner: {e(person_label(owner,directory))} · {count} agent{'s' if count!=1 else ''}{schema_status}</small></span>
         <span class='edit-trigger'>Manage access<span class='edit-chevron'>{CHEVRON}</span></span></summary>
         <div class='participant-body'><div class='resource-toolbar'>{view_link}<a class='secondary resource-link' href='/dashboard/resource-activity/{rid}'>Activity history</a></div>
-        <h2>Agent access</h2>{controls}{role_help()}
+        {schema_box}<h2>Agent access</h2>{controls}{role_help()}
         <details class='resource-ownership'><summary>Ownership</summary><p class='muted'>Current owner: {e(person_label(owner,directory))}</p>{ownership}</details>
         <details class='resource-technical'><summary>Resource details</summary><small>Resource ID <code>{rid}</code></small></details>
         </div></details>""")
@@ -110,6 +140,7 @@ def event_description(event,directory):
     target=person_label(d.get("target"),directory)
     role=dict(ROLES).get(d.get("role"),"")
     descriptions={
+        "schema_updated":("Updated data schema",f"Revision {d.get('schema_version','')} · {'Enforced' if d.get('enforced') else 'Flexible JSON'}"),
         "created":("Created resource",f"Owner: {person_label(d.get('owner') or event['actor'],directory)}" if d.get("owner") or event["actor_kind"]!="user" else ""),
         "grant":("Granted access",f"{target} · {role}"),
         "revoke":("Revoked access",target),

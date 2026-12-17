@@ -2,7 +2,7 @@ from fastapi.responses import Response
 from urllib.parse import quote
 from ..web import views as frontend
 from ..web import resources as resource_views
-from ..resources import service as resources
+from ..resources import service as resources, contracts
 from contextlib import closing
 from . import oauth as mcp_oauth
 from urllib.parse import urlencode
@@ -120,10 +120,36 @@ def install(app, run, db):
         try:
             resources.admin_create(user["id"],kind,field("title"),field("mode") or None,
                                    field("hub_id") or None,field("owner",resources.USER_OWNER),
-                                   {k[5:]:v[0] for k,v in data.items() if k.startswith("role:")})
+                                   {k[5:]:v[0] for k,v in data.items() if k.startswith("role:")},
+                                   schema=contracts.parse(field("schema")))
         except ValueError as exc:
             raise HTTPException(400,str(exc)) from exc
         return RedirectResponse("/dashboard/artifacts" if kind=="artifact" else "/dashboard/data-hub",303)
+
+    @app.post("/dashboard/channel-schema")
+    async def save_channel_schema(request:Request):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        data=parse_qs((await request.body()).decode())
+        def field(name,default=""): return data.get(name,[default])[0]
+        try:
+            resources.admin_set_schema(user["id"],field("channel_id"),contracts.parse(field("schema")),int(field("schema_version")))
+        except ValueError as exc:
+            return page("<section data-resource-activity='data-hub'><a class='resource-back' href='/dashboard/data-hub'>← Data Hub</a><div class='panel'><h1>Schema not saved</h1><p role='alert'>"+html.escape(str(exc))+"</p><p>Go back to revise the schema, or reload to get the latest revision.</p></div></section>",dashboard=True,status_code=400)
+        return RedirectResponse("/dashboard/data-hub",303)
+
+    @app.get("/dashboard/channel-schema/{rid}",response_class=HTMLResponse)
+    def channel_schema_revision(request:Request,rid:str,version:int|None=None):
+        user=current(request)
+        if not user: raise HTTPException(401)
+        with resources.transaction() as c:
+            try:
+                row=resources.resource(c,user["id"],rid)
+                if row["kind"]!="channel": raise ValueError("Not a channel")
+                contract=contracts.current(c,rid,version)
+            except ValueError as exc: raise HTTPException(404,"Schema revision not available") from exc
+        return page(resource_views.schema_revision_page(row,contract),dashboard=True,headers={"Cache-Control":"no-store"})
 
     @app.post("/dashboard/resource-access")
     async def manage_resource_access(request:Request):

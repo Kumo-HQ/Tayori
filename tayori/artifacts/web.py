@@ -73,12 +73,12 @@ def state(scope, artifact_id, known_version):
             payload["document"]=renderer.document(rev["value"] if rev else "")
         return payload,etag
 
-def viewer_markup(a, items):
+def viewer_markup(a, items, sources=()):
     e=lambda x:html.escape(str(x),quote=True)
     rid=e(a["id"])
     controls=[]
     for b in items:
-        details=", ".join(f"{key} ← {path}" for key,path in b["fields"].items())
+        details=", ".join(f"{key} ← {path}" + (" ("+"/".join(b["output_types"][key])+")" if key in b.get("output_types",{}) else "") for key,path in b["fields"].items())
         action_buttons=""
         if b["status"]=="pending":
             action_buttons+="<button name='action' value='approve'>Approve binding</button>"
@@ -88,10 +88,37 @@ def viewer_markup(a, items):
             action_buttons+="<button class='danger-outline' name='action' value='revoke'>Revoke</button>"
         controls.append(f"""<div class='agent artifact-binding'><div><strong>{e(b['alias'])}</strong><small>{e(b['channel_title'])} · {e(b['status'])} · {e(details)}</small></div>
         <form method='post' action='/dashboard/artifact-binding'><input type='hidden' name='artifact_id' value='{rid}'><input type='hidden' name='alias' value='{e(b['alias'])}'><input type='hidden' name='revision' value='{b['revision']}'>{action_buttons}</form></div>""")
+    options="".join(f"<option value='{e(ch['id'])}'>{e(ch['title'])}</option>" for ch in sources)
+    picker=f"""<form class='schema-picker' method='get' action='/dashboard/artifact/{rid}/bind'>
+      <label>Schema channel<select name='channel_id' required>{options}</select></label>
+      <div class='profile-actions'><button type='submit' class='secondary'>Choose fields</button></div></form>""" if sources else ""
     return f"""<section class='view' id='artifacts'><div class='artifact-toolbar'><div><a href='/dashboard/artifacts'>← Artifacts</a><h1>{e(a['title'])}</h1></div>
     <div class='artifact-indicators'><small id='artifact-revision'>Loading revision</small><span class='credential-state'><i class='valid'></i><span id='artifact-status' role='status'>Connecting…</span></span></div></div>
     <div class='artifact-surface'><iframe id='artifact-frame' title='Dashboard: {e(a['title'])}' sandbox='allow-scripts' referrerpolicy='no-referrer' data-state-url='/dashboard/artifact/{rid}/state'></iframe></div>
-    <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}</details></section><script>{VIEWER_JS}</script>"""
+    <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}{picker}</details></section><script>{VIEWER_JS}</script>"""
+
+def binding_picker(a,source,items):
+    e=lambda x:html.escape(str(x),quote=True)
+    rid=e(a["id"])
+    rows=[]
+    for path,types in source["fields"].items():
+        alias=path.replace(".","_")
+        if not alias[0].isalpha(): alias="field_"+alias
+        if not bindings.valid_name(alias): alias="field_"+alias[:42]
+        rows.append(f"""<div class='schema-map-row'><label class='schema-choice'><span><input type='checkbox' name='path' value='{e(path)}'> <code>{e(path)}</code></span><small>{e(' / '.join(types))}</small></label>
+          <label>Output name<input name='output:{e(path)}' maxlength='48' value='{e(alias)}' aria-label='Output name for {e(path)}'></label></div>""")
+    revisions="".join(f"<input type='hidden' name='revision:{e(b['alias'])}' value='{b['revision']}'>" for b in items)
+    existing="<p class='muted'>Existing aliases: "+e(", ".join(b["alias"] for b in items))+". Enter an existing alias only to replace its mapping.</p>" if items else ""
+    limit="<label>Record limit (1–20)<input type='number' name='record_limit' min='1' max='20' value='10' required></label>" if source["mode"]=="collection" else ""
+    return f"""<section data-resource-activity='artifacts'><a class='resource-back' href='/dashboard/artifact/{rid}'>← {e(a['title'])}</a>
+       <h1>Bind channel fields</h1><div class='panel'><h2>{e(source['title'])}</h2><p class='muted'>Schema revision {source['schema_version']} · Select up to 8 fields to share with all current and future artifact viewers.</p>
+       <form class='profile-form schema-picker' method='post' action='/dashboard/artifact-schema-binding'>
+       <input type='hidden' name='artifact_id' value='{rid}'><input type='hidden' name='channel_id' value='{e(source['id'])}'><input type='hidden' name='schema_version' value='{source['schema_version']}'>{revisions}
+       <div class='profile-fields'><label>Binding alias<input name='alias' required maxlength='48' placeholder='metrics'></label>{limit}</div>{existing}
+       <div class='schema-field-list'>{''.join(rows)}</div>
+       <p class='muted'>Use the alias and output name in the artifact's data-tayori-text attributes. For a collection, use data-tayori-repeat with alias.items.</p>
+       <div class='profile-actions'><button type='submit'>Save and approve binding</button></div></form></div></section>"""
+
 
 def install(app,current,origin,page):
     @app.get("/dashboard/artifact/{artifact_id}",response_class=HTMLResponse)
@@ -103,8 +130,40 @@ def install(app,current,origin,page):
                 a=r.resource(c,user["id"],artifact_id)
                 if a["kind"]!="artifact": raise ValueError("Artifact not available")
             items=bindings.admin_bindings(user["id"],artifact_id)
+            sources=bindings.admin_schema_sources(user["id"],artifact_id)
         except ValueError as exc: raise HTTPException(404,"Artifact not available") from exc
-        return page(viewer_markup(a,items),dashboard=True,headers=HEADERS)
+        return page(viewer_markup(a,items,sources),dashboard=True,headers=HEADERS)
+
+    @app.get("/dashboard/artifact/{artifact_id}/bind",response_class=HTMLResponse)
+    def pick_fields(request:Request,artifact_id:str,channel_id:str):
+        user=current(request)
+        if not user: return RedirectResponse("/login",303)
+        try:
+            with r.transaction() as c:
+                a=r.resource(c,user["id"],artifact_id)
+            sources=bindings.admin_schema_sources(user["id"],artifact_id)
+            source=next((ch for ch in sources if ch["id"]==channel_id),None)
+            if source is None: raise ValueError("Channel schema not available")
+            return page(binding_picker(a,source,bindings.admin_bindings(user["id"],artifact_id)),dashboard=True,headers=HEADERS)
+        except ValueError as exc: raise HTTPException(404,"Channel schema not available") from exc
+
+    @app.post("/dashboard/artifact-schema-binding")
+    async def save_schema_binding(request:Request):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        form=parse_qs((await request.body()).decode())
+        def field(name,default=""): return form.get(name,[default])[0]
+        try:
+            paths=form.get("path",[])
+            mapping={field("output:"+path):path for path in paths}
+            if len(mapping)!=len(paths): raise ValueError("Output names must be unique")
+            alias=field("alias")
+            bindings.admin_bind_schema(user["id"],field("artifact_id"),field("channel_id"),alias,mapping,int(field("schema_version")),
+                int(field("record_limit","10")),int(field("revision:"+alias,"0")))
+        except ValueError as exc:
+            return page("<section data-resource-activity='artifacts'><a class='resource-back' href='/dashboard/artifacts'>← Artifacts</a><div class='panel'><h1>Binding not saved</h1><p role='alert'>"+html.escape(str(exc))+"</p><p>Go back to revise the fields or reload if the schema changed.</p></div></section>",dashboard=True,status_code=400,headers=HEADERS)
+        return RedirectResponse("/dashboard/artifact/"+field("artifact_id"),303)
 
     @app.get("/dashboard/artifact/{artifact_id}/state")
     def get_state(request:Request,artifact_id:str,known_version:int=-1):

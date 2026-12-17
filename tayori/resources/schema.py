@@ -38,6 +38,11 @@ def initialize(c):
             workspace TEXT NOT NULL, participant TEXT NOT NULL, id TEXT NOT NULL UNIQUE,
             PRIMARY KEY(workspace,participant)
         );
+        CREATE TABLE IF NOT EXISTS channel_schema_versions (
+            resource_id TEXT NOT NULL, version INTEGER NOT NULL,
+            schema_json TEXT, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(resource_id,version)
+        );
         CREATE TABLE IF NOT EXISTS shared_operations (
             resource_id TEXT NOT NULL, actor TEXT NOT NULL, operation_key TEXT NOT NULL,
             fingerprint TEXT NOT NULL, version INTEGER NOT NULL,

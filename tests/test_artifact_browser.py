@@ -39,8 +39,8 @@ class LiveBrowser(unittest.TestCase):
             port=sock.getsockname()[1]
             try:
                 a=r.create_artifact("Home lab")["id"]
-                ch=r.create_channel("Metrics")["id"]
-                col=r.create_channel("Events","collection")["id"]
+                ch=r.create_channel("Metrics",schema={"type":"object","properties":{"cpu":{"type":"number"},"label":{"type":"string"}},"required":["cpu","label"]})["id"]
+                col=r.create_channel("Events","collection",schema={"type":"object","properties":{"title":{"type":"string"}},"required":["title"]})["id"]
                 r.grant_access(a,"editor","editor")
                 r.grant_access(ch,"producer","contributor")
                 r.grant_access(col,"producer","contributor")
@@ -128,6 +128,16 @@ class LiveBrowser(unittest.TestCase):
                             expect(screen.locator("#artifact-frame")).to_be_visible()
                             self.assertEqual(external,[])
                             if os.getenv("ARTIFACT_SCREENSHOT"): screen.screenshot(path=os.environ["ARTIFACT_SCREENSHOT"])
+                            screen.locator(".artifact-bindings summary").click()
+                            screen.locator("select[name=channel_id]").select_option(ch)
+                            screen.get_by_role("button",name="Choose fields").click()
+                            expect(screen.get_by_role("heading",name="Bind channel fields")).to_be_visible()
+                            screen.locator("input[type=checkbox][value=cpu]").check()
+                            screen.locator("input[name=alias]").fill("cpu_only")
+                            screen.get_by_role("button",name="Save and approve binding").click()
+                            expect(screen.locator("#artifact-frame")).to_be_visible()
+                            self.assertEqual(web.state("test",a,-1)[0]["bindings"]["cpu_only"]["data"],{"cpu":71})
+                            self.assertLessEqual(screen.evaluate("document.documentElement.scrollWidth"),390)
                             # Actual dashboard markup and its responsive native form controls.
                             screen.set_viewport_size({"width":1200,"height":820})
                             screen.goto(f"http://127.0.0.1:{port}/dashboard/data-hub")
@@ -149,6 +159,9 @@ class LiveBrowser(unittest.TestCase):
                             channel_form=screen.locator("#data-hub .resource-create").nth(1)
                             channel_form.locator("select[name=mode]").select_option("collection")
                             expect(channel_form.locator("select[name=mode]")).to_have_value("collection")
+                            channel_form.get_by_text("Optional data schema",exact=True).click()
+                            expect(channel_form.get_by_label("JSON Schema (optional)")).to_be_visible()
+                            channel_form.get_by_label("JSON Schema (optional)").fill('{"type":"object"}')
                             screen.set_viewport_size({"width":390,"height":844})
                             screen.evaluate("document.documentElement.dataset.theme='dark'")
                             expect(channel_form.locator("select[name=hub_id]")).to_be_visible()

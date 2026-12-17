@@ -7,7 +7,7 @@ from ..core.inline_binary import clean
 import json
 import re
 from typing import Literal
-from ..resources import service as r
+from ..resources import service as r, contracts
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 PATH = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}\Z")
@@ -38,36 +38,70 @@ def available(c, a, ch, b):
 
 def describe(c,a,ch,b,full=False):
     fields=json.loads(b["fields"])
+    contract=contracts.current(c,ch["id"]) if available(c,a,ch,b) else {"schema_version":None,"bindable_fields":{}}
     return {"artifact_id":a["id"],"alias":b["alias"],"revision":b["revision"],
             "status":b["status"] if b["status"]!="approved" or available(c,a,ch,b) else "unavailable",
             "mode":ch["mode"],"output_fields":list(fields),"record_limit":b["record_limit"],
+            "schema_version":contract["schema_version"],"output_types":{name:contract["bindable_fields"][path] for name,path in fields.items() if path in contract["bindable_fields"]},
             "admin_managed":bool(b["admin_managed"])} | (
                 {"channel_id":ch["id"],"channel_title":ch["title"],"artifact_title":a["title"],
                  "artifact_owner":a["owner"],"channel_owner":ch["owner"],"fields":fields} if full else {})
 
 def bind_artifact_channel(artifact_id: str, alias: str, channel_id: str, fields: dict[str,str], expected_revision: int=0, record_limit: int=10) -> dict:
-    """Artifact owner: create/change a binding for all current/future artifact viewers. Explicit output names map to scalar dot paths, e.g. {"cpu":"system.cpu"}. Requires channel read access. Other channel owners must approve the exact proposal. Use expected_revision=0 for new aliases; changes require existing revision."""
+    """Artifact owner: create/change a binding for all current/future artifact viewers. Explicit output names map to scalar dot paths, e.g. {"cpu":"system.cpu"}. Requires channel read access. For schema-enforced channels use get_channel_schema and select declared scalar bindable_fields. Other channel owners must approve the exact proposal. Use expected_revision=0 for new aliases; changes require existing revision."""
     validate(alias,fields,record_limit)
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
         a=r.require(c,scope,artifact_id,actor,4,"artifact")
         ch=r.require(c,scope,channel_id,actor,1,"channel")
-        old=entry(c,artifact_id,alias)
-        if (old["revision"] if old else 0)!=expected_revision:
-            raise ValueError("Binding revision conflict; list bindings first")
-        if old and old["admin_managed"]:
-            raise ValueError("Binding controlled by the Tayori user")
-        if not old and c.execute("SELECT count(*) FROM artifact_bindings WHERE artifact_id=?",(artifact_id,)).fetchone()[0]>=MAX_BINDINGS:
-            raise ValueError("Artifact binding limit reached")
-        if not ch["owner"]: raise ValueError("Channel must have an owner")
-        status="approved" if ch["owner"]==actor else "pending"
-        c.execute("""INSERT INTO artifact_bindings VALUES(?,?,?,?,?,?,?,?,?,0)
-           ON CONFLICT(artifact_id,alias) DO UPDATE SET channel_id=excluded.channel_id,fields=excluded.fields,
-           record_limit=excluded.record_limit,revision=excluded.revision,status=excluded.status,
-           artifact_owner=excluded.artifact_owner,channel_owner=excluded.channel_owner""",
-           (artifact_id,alias,channel_id,json.dumps(fields,sort_keys=True),record_limit,expected_revision+1,status,a["owner"],ch["owner"]))
-        r.audit(c,a,actor,"binding_proposed" if status=="pending" else "binding_approved",{"alias":alias,"channel_id":channel_id,"revision":expected_revision+1})
-        return describe(c,a,ch,entry(c,artifact_id,alias),True)
+        return propose(c,a,ch,actor,alias,fields,expected_revision,record_limit)
+
+def propose(c,a,ch,actor,alias,fields,expected_revision,record_limit,admin=False):
+    artifact_id,channel_id=a["id"],ch["id"]
+    validate(alias,fields,record_limit)
+    contracts.validate_mapping(contracts.current(c,channel_id),fields)
+    if not a["owner"] or not ch["owner"] or not r.owner_exists(c,a["workspace"],a["owner"]) or not r.owner_exists(c,a["workspace"],ch["owner"]) or r.LEVEL[r.effective(c,ch,a["owner"])]<1:
+        raise ValueError("Artifact owner must have channel read access")
+    old=entry(c,artifact_id,alias)
+    if (old["revision"] if old else 0)!=expected_revision:
+        raise ValueError("Binding revision conflict; list bindings first")
+    if old and old["admin_managed"] and not admin:
+        raise ValueError("Binding controlled by the Tayori user")
+    if not old and c.execute("SELECT count(*) FROM artifact_bindings WHERE artifact_id=?",(artifact_id,)).fetchone()[0]>=MAX_BINDINGS:
+        raise ValueError("Artifact binding limit reached")
+    if not ch["owner"]: raise ValueError("Channel must have an owner")
+    status="approved" if admin or ch["owner"]==actor else "pending"
+    c.execute("""INSERT INTO artifact_bindings VALUES(?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(artifact_id,alias) DO UPDATE SET channel_id=excluded.channel_id,fields=excluded.fields,
+       record_limit=excluded.record_limit,revision=excluded.revision,status=excluded.status,
+       artifact_owner=excluded.artifact_owner,channel_owner=excluded.channel_owner,admin_managed=excluded.admin_managed""",
+       (artifact_id,alias,channel_id,json.dumps(fields,sort_keys=True),record_limit,expected_revision+1,status,a["owner"],ch["owner"],int(admin)))
+    r.audit(c,a,actor,"binding_proposed" if status=="pending" else "binding_approved",{"alias":alias,"channel_id":channel_id,"revision":expected_revision+1},admin)
+    return describe(c,a,ch,entry(c,artifact_id,alias),True)
+
+def admin_schema_sources(scope,artifact_id):
+    """For the authenticated workspace user, discover schema sources eligible for binding."""
+    with r.transaction() as c:
+        a=r.resource(c,scope,artifact_id)
+        if a["kind"]!="artifact" or not a["owner"]: return []
+        result=[]
+        for ch in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='channel' ORDER BY title,id",(scope,)):
+            if not ch["owner"] or r.LEVEL[r.effective(c,ch,a["owner"])]<1: continue
+            contract=contracts.current(c,ch["id"])
+            if contract["bindable_fields"]:
+                result.append({"id":ch["id"],"title":ch["title"],"mode":ch["mode"],"schema_version":contract["schema_version"],"fields":contract["bindable_fields"]})
+        return result
+
+def admin_bind_schema(scope,artifact_id,channel_id,alias,fields,schema_version,record_limit=10,expected_revision=0):
+    """An explicit user-approved projection; never broadens the artifact owner's source access."""
+    with r.transaction(True) as c:
+        a=r.resource(c,scope,artifact_id)
+        ch=r.resource(c,scope,channel_id)
+        if a["kind"]!="artifact" or ch["kind"]!="channel": raise ValueError("Invalid artifact or channel")
+        contract=contracts.current(c,channel_id)
+        if contract["schema"] is None or contract["schema_version"]!=schema_version:
+            raise ValueError("Schema changed; reload the field picker")
+        return propose(c,a,ch,scope,alias,fields,expected_revision,record_limit,admin=True)
 
 def list_artifact_bindings(artifact_id: str | None=None, channel_id: str | None=None) -> list[dict]:
     """Inspect bindings accessible to you. Artifact viewers see aliases and projected field names; channel owners can list incoming proposals by channel_id and review their exact field mappings."""
@@ -97,6 +131,7 @@ def change(c,scope,actor,artifact_id,alias,expected_revision,action,admin=False)
         return describe(c,a,ch,entry(c,artifact_id,alias),True)
     if action not in ("approve","revoke"): raise ValueError("Invalid binding action")
     if action=="approve":
+        contracts.validate_mapping(contracts.current(c,ch["id"]),json.loads(b["fields"]))
         if b["admin_managed"] and not admin: raise ValueError("Binding controlled by the Tayori user")
         # Never silently reactivate a revoked proposal or consent for a different owner.
         if b["status"]!="pending" or a["owner"]!=b["artifact_owner"] or ch["owner"]!=b["channel_owner"] or not a["owner"] or not ch["owner"] or not r.owner_exists(c,scope,a["owner"]) or not r.owner_exists(c,scope,ch["owner"]) or r.LEVEL[r.effective(c,ch,a["owner"])]<1:

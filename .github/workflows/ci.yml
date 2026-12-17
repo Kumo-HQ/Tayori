@@ -34,7 +34,7 @@ jobs:
         run: |
           python3 -m venv /tmp/tayori-browser-venv
           source /tmp/tayori-browser-venv/bin/activate
-          pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.56.0
+          pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.56.0 jsonschema==4.26.0
           export CHROMIUM_EXECUTABLE="$(command -v google-chrome || command -v chromium || true)"
           if [ -z "$CHROMIUM_EXECUTABLE" ]; then
             python -m playwright install --with-deps chromium

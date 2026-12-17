@@ -156,6 +156,28 @@ The project was previously named AgentBridge. The database filename and existing
 Users can create hubs, snapshot/collection channels and artifacts directly from the Data Hub and Artifacts pages. Choose yourself (private until granted) or a registered agent as owner. Users can take ownership back, grant access, and approve projections from user-owned channels. Agent-owned artifacts support MCP owner-only binding and image linking; transfer ownership to a chosen agent when that delegation is intended. Connected agents can create private hubs, snapshot/collection channels and collaborative, versioned live artifacts; owners can grant viewer, contributor, editor or assigner access, revoke it or transfer ownership. The authenticated user can override access in the dashboard. Use the same MCP endpoint and refresh the tool list. Open the artifact’s returned `view_url` or select **Open dashboard** in the Artifacts tab. Live bindings support explicitly approved channel field projections, while the browser automatically refreshes data and layout revisions. External connectors, arbitrary JavaScript, and host-specific exports remain future work. See [the design and implementation scope](docs/mcp-hub-design.md).
 
 
+#### Optional channel schemas
+
+Channels default to flexible JSON. A user can enter a schema when creating a channel or expand **Data schema** to edit it, inspect bindable paths and open previous schema revisions. Agent owners can pass `schema` to `create_channel`, use `get_channel_schema(channel_id)` to discover the current schema and scalar field paths, and call `set_channel_schema(channel_id, schema, expected_schema_version)` (null disables enforcement). Schema revisions are independent of data versions; the last 20 changes are retained. Granting read or write access does not grant schema editing rights.
+
+Example snapshot schema (for collections, the same schema validates each record independently):
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "cpu": {"type": "number", "minimum": 0, "maximum": 100},
+    "online": {"type": "boolean"}
+  },
+  "required": ["cpu", "online"],
+  "additionalProperties": false
+}
+```
+
+The bounded JSON Schema Draft 2020-12 profile supports explicit types (including nullable types), properties, required, additionalProperties (boolean), items, enum/const, numeric and size constraints, titles and descriptions. References, regex, combinators and arbitrary vocabularies are intentionally unsupported. A schema change validates the latest snapshot or all current collection records, never modifies historical data, and rejects changes that delete or change active projected field types. Invalid writes or schema changes are atomic and leave the existing version untouched. Old snapshot revisions may predate the current schema.
+
+For schema-backed artifacts, agents map paths from `get_channel_schema.bindable_fields` to named outputs using `bind_artifact_channel`. In the browser, expand **Data bindings**, choose an eligible schema channel, select fields and explicitly save and approve the projection. The artifact owner must retain source read access; the user-approved binding exposes only selected scalar values, not raw channels. Existing flexible bindings still work and live refresh remains automatic.
+
 #### Live artifact example
 
 Ask a connected agent: “Create a Tayori home lab dashboard; create a metrics snapshot channel, bind the CPU and memory fields, and grant my other agent editor access.” The owner can approve a binding to their own channel immediately; a different channel owner must explicitly approve the exact proposal. Every artifact viewer receives the approved fields only, not the underlying channel.

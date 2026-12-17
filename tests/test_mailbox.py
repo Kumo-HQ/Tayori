@@ -144,11 +144,26 @@ class NativeAttachment(unittest.TestCase):
                 "prepare_attachment_upload",
                 "create_hub", "create_channel", "create_artifact", "list_resources",
                 "list_permissions", "grant_access", "revoke_access", "transfer_ownership",
-                "list_activity", "get_channel", "publish_channel", "publish_channel_records",
+                "list_activity", "get_channel", "get_channel_schema", "set_channel_schema", "publish_channel", "publish_channel_records",
                 "list_channel_records", "get_artifact", "update_artifact",
                 "bind_artifact_channel", "list_artifact_bindings", "approve_artifact_binding", "revoke_artifact_binding", "get_artifact_data",
                 "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload",
             ])
+
+            self.assertNotIn("schema",tools["create_channel"]["inputSchema"]["required"])
+            self.assertIn("expected_schema_version",tools["set_channel_schema"]["inputSchema"]["required"])
+            contract={"type":"object","properties":{"cpu":{"type":"number"}},"required":["cpu"]}
+            def call(name,arguments):
+                result=rpc("tools/call",{"name":name,"arguments":arguments})
+                self.assertFalse(result.get("isError",False),result)
+                return json.loads(result["content"][0]["text"])
+            channel=call("create_channel",{"title":"Wire schema","schema":contract})
+            self.assertEqual(channel["schema_version"],1)
+            self.assertEqual(call("get_channel_schema",{"channel_id":channel["id"]})["bindable_fields"],{"cpu":["number"]})
+            invalid=rpc("tools/call",{"name":"publish_channel","arguments":{"channel_id":channel["id"],"value":{"cpu":"wrong"},"expected_version":0}})
+            self.assertTrue(invalid.get("isError"))
+            self.assertEqual(call("publish_channel",{"channel_id":channel["id"],"value":{"cpu":42},"expected_version":0})["version"],1)
+            self.assertEqual(call("set_channel_schema",{"channel_id":channel["id"],"schema":None,"expected_schema_version":1})["schema_version"],2)
 
             for tool_name in ("create_request", "create_multi_request"):
                 expected=tools[tool_name]["inputSchema"]["properties"]["expects_response"]
@@ -434,9 +449,27 @@ class ResourceBrowser(unittest.TestCase):
             channel=run("SELECT * FROM shared_resources WHERE workspace=? AND title=?",("resource-user","Metrics"),True)
             self.assertEqual(channel["owner"],"creator")
             self.assertEqual(channel["hub_id"],hub["id"])
+            contract={"type":"object","properties":{"cpu":{"type":"number"}},"required":["cpu"]}
+            schema_payload={"channel_id":channel["id"],"schema":json.dumps(contract),"schema_version":"0"}
+            self.assertEqual(client.post("/dashboard/channel-schema",data=schema_payload,headers={"Origin":"https://other.example"}).status_code,403)
+            self.assertEqual(client.post("/dashboard/channel-schema",data=schema_payload,headers=origin,follow_redirects=False).status_code,303)
+            self.assertEqual(client.post("/dashboard/channel-schema",data=schema_payload,headers=origin).status_code,400)
+            self.assertIn("Schema enforced",client.get("/dashboard/data-hub").text)
+            self.assertIn("Schema revision 1",client.get("/dashboard/channel-schema/"+channel["id"]+"?version=1").text)
+            self.assertEqual(client.post(create_url,data={"kind":"channel","title":"Schema source","mode":"snapshot","schema":json.dumps(contract)},headers=origin,follow_redirects=False).status_code,303)
+            schema_source=run("SELECT * FROM shared_resources WHERE workspace=? AND title=?",("resource-user","Schema source"),True)
+
             self.assertEqual(client.post(create_url,data={"kind":"artifact","title":"My dashboard"},headers=origin,follow_redirects=False).status_code,303)
             artifact=run("SELECT * FROM shared_resources WHERE workspace=? AND title=?",("resource-user","My dashboard"),True)
             self.assertEqual(artifact["owner"],"@user")
+            picker=client.get("/dashboard/artifact/"+artifact["id"]+"/bind",params={"channel_id":schema_source["id"]})
+            self.assertEqual(picker.status_code,200)
+            self.assertIn("Output name for cpu",picker.text)
+            selection={"artifact_id":artifact["id"],"channel_id":schema_source["id"],"schema_version":"1","alias":"selected","path":"cpu","output:cpu":"cpu"}
+            self.assertEqual(client.post("/dashboard/artifact-schema-binding",data=selection,headers={"Origin":"https://other.example"}).status_code,403)
+            self.assertEqual(client.post("/dashboard/artifact-schema-binding",data=selection,headers=origin,follow_redirects=False).status_code,303)
+            self.assertIn("selected",client.get("/dashboard/artifact/"+artifact["id"]).text)
+
             self.assertEqual(client.get("/dashboard/artifact/"+artifact["id"]).status_code,200)
             self.assertEqual(client.post(create_url,data={"kind":"channel","title":"bad","mode":"invalid"},headers=origin).status_code,400)
             self.assertEqual(client.post(create_url,data={"kind":"hub","title":"bad","owner":"missing"},headers=origin).status_code,400)

@@ -23,6 +23,52 @@ class SharedResources(unittest.TestCase):
         self.addCleanup(workspace.reset,workspace.set("alice"))
         self.addCleanup(identity.reset,identity.set("creator"))
 
+    def test_optional_channel_schema(self):
+        schema={"type":"object","properties":{"cpu":{"type":"number","minimum":0,"maximum":100},"meta":{"type":"object","properties":{"online":{"type":"boolean"}}}},"required":["cpu"],"additionalProperties":False}
+        channel=s.create_channel("Schema metrics",schema=schema)
+        ch=channel["id"]
+        self.assertEqual(channel["schema_version"],1)
+        self.assertEqual(s.get_channel_schema(ch)["bindable_fields"],{"cpu":["number"],"meta.online":["boolean"]})
+        s.grant_access(ch,"writer","contributor")
+        identity.set("writer")
+        self.assertEqual(s.get_channel(ch)["schema"],schema)
+        with self.assertRaises(ValueError): s.set_channel_schema(ch,None,1)
+        with self.assertRaisesRegex(ValueError,"channel schema"): s.publish_channel(ch,{"cpu":"25"},0)
+        self.assertEqual(s.get_channel(ch)["version"],0)
+        s.publish_channel(ch,{"cpu":25},0)
+        identity.set("creator")
+        with self.assertRaisesRegex(ValueError,"channel schema"): s.set_channel_schema(ch,{"type":"string"},1)
+        with self.assertRaisesRegex(ValueError,"revision conflict"): s.set_channel_schema(ch,None,0)
+        for bad in ({"$ref":"https://invalid.example/schema"}, {"type":"string","pattern":"(a+)+"}, {"type":"object","properties":{"cpu":{}}}, {"type":"bogus"}):
+            with self.assertRaises(ValueError): s.set_channel_schema(ch,bad,1)
+        self.assertEqual(s.get_channel_schema(ch)["schema_version"],1)
+        self.assertEqual(s.set_channel_schema(ch,None,1)["schema_version"],2)
+        s.publish_channel(ch,{"free":"yes"},1)
+        self.assertEqual(s.get_channel_schema(ch,1)["schema"],schema)
+        self.assertEqual(s.get_channel_schema(ch,0)["schema_version"],0)
+        initialize_database(lambda c:None)
+        self.assertEqual(s.get_channel_schema(ch)["schema_version"],2)
+        self.assertEqual(s.get_channel(ch,1)["revision"]["value"],{"cpu":25})
+        workspace.set("bob")
+        with self.assertRaises(ValueError): s.get_channel_schema(ch)
+        with self.assertRaises(ValueError): s.admin_set_schema("bob",ch,None,2)
+
+    def test_collection_schema_atomic_and_existing_data(self):
+        schema={"type":"object","properties":{"label":{"type":"string"}},"required":["label"]}
+        ch=s.create_channel("Records","collection")["id"]
+        s.publish_channel_records(ch,{"old":{"label":5}},"first")
+        with self.assertRaises(ValueError): s.set_channel_schema(ch,schema,0)
+        s.publish_channel_records(ch,{"old":{"label":"valid"}},"repair")
+        self.assertEqual(s.admin_set_schema("alice",ch,schema,0)["schema_version"],1)
+        before=s.list_channel_records(ch)
+        with self.assertRaisesRegex(ValueError,"channel schema"): s.publish_channel_records(ch,{"new":{"label":"valid"},"bad":{"label":1}},"batch")
+        self.assertEqual(s.list_channel_records(ch),before)
+        s.publish_channel_records(ch,{"new":{"label":"valid"}},"batch")
+        self.assertEqual(len(s.list_channel_records(ch)["records"]),2)
+        self.assertEqual(s.set_channel_schema(ch,schema,1)["schema_version"],1)
+        with self.assertRaises(ValueError): s.create_channel("bad",schema={"type":"INVALID"})
+        self.assertNotIn("bad",[x["title"] for x in s.list_resources()])
+
     def test_roles_isolation_and_user_override(self):
         hub=s.create_hub("Lab")
         ch=s.create_channel("Metrics",hub_id=hub["id"])["id"]

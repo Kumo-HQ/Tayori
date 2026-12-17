@@ -1,5 +1,6 @@
 """Transaction-scoped authorization for hubs, channels and artifact source."""
 from ..core.inline_binary import clean, reject
+from . import contracts
 import hashlib
 import json
 import os
@@ -68,7 +69,7 @@ def encode(value):
         raise ValueError("Invalid JSON payload") from exc
     return raw
 
-def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=None):
+def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=None,schema=None):
     title = title.strip()
     if not title or len(title)>120: raise ValueError("Title must contain 1–120 characters")
     reject(title)
@@ -80,7 +81,7 @@ def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=Non
                 if resource(c,scope,hub_id)["kind"]!="hub": raise ValueError("Invalid hub")
             else:
                 require(c,scope,hub_id,actor,3,"hub")
-    elif mode is not None or hub_id:
+    elif mode is not None or hub_id or schema is not None:
         raise ValueError("Only channels have a mode or parent hub")
     if admin:
         if owner != USER_OWNER and not registered(c,scope,owner): raise ValueError("Participant unavailable")
@@ -93,19 +94,24 @@ def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=Non
               (rid,scope,kind,owner,title,mode,hub_id))
     r=resource(c,scope,rid)
     audit(c,r,actor,"created",{"owner":owner},admin)
-    return public(r,"owner")
+    result=public(r,"owner")
+    if kind=="channel":
+        state,changed=contracts.change(c,r,schema,0)
+        if changed: audit(c,r,actor,"schema_updated",{"schema_version":state["schema_version"],"enforced":True},admin)
+        result.update(state)
+    return result
 
 
-def create(kind,title,mode=None,hub_id=None):
+def create(kind,title,mode=None,hub_id=None,schema=None):
     with transaction(True) as c:
         scope,actor=principal(c)
-        return _create(c,scope,actor,kind,title,mode,hub_id)
+        return _create(c,scope,actor,kind,title,mode,hub_id,schema=schema)
 
 
-def admin_create(scope,kind,title,mode=None,hub_id=None,owner=USER_OWNER,grants=None):
+def admin_create(scope,kind,title,mode=None,hub_id=None,owner=USER_OWNER,grants=None,schema=None):
     """Create in the authenticated browser user's workspace. Private by default."""
     with transaction(True) as c:
-        created=_create(c,scope,scope,kind,title,mode,hub_id,admin=True,owner=owner)
+        created=_create(c,scope,scope,kind,title,mode,hub_id,admin=True,owner=owner,schema=schema)
         for target,role in (grants or {}).items():
             if role not in (*GRANT_ROLES,"blocked"): raise ValueError("Invalid role")
             if target!=owner and role!="blocked":
@@ -127,16 +133,25 @@ def list_resources(kind: Kind | None = None, hub_id: str | None = None) -> list[
     with transaction() as c:
         scope,actor=principal(c)
         rows=c.execute("SELECT * FROM shared_resources WHERE workspace=? AND (? IS NULL OR kind=?) AND (? IS NULL OR hub_id=?) ORDER BY title,id",(scope,kind,kind,hub_id,hub_id))
-        return [public(dict(r),role) for r in rows if LEVEL[role:=effective(c,r,actor)]>0]
+        result=[]
+        for row in rows:
+            role=effective(c,row,actor)
+            if LEVEL[role]==0: continue
+            item=public(dict(row),role)
+            if row["kind"]=="channel":
+                contract=contracts.current(c,row["id"])
+                item.update(schema_version=contract["schema_version"],schema_enforced=contract["schema"] is not None)
+            result.append(item)
+        return result
 
 def create_hub(title: str) -> dict:
     """Create a private Tayori Data Hub. Your authenticated participant becomes its owner."""
     return create("hub",title)
 
-def create_channel(title: str, mode: Literal["snapshot","collection"]="snapshot", hub_id: str | None=None) -> dict:
-    """Create a private data channel owned by you. Optionally place it in a hub you can edit. Snapshot is latest JSON state; collection accumulates producer-keyed records."""
+def create_channel(title: str, mode: Literal["snapshot","collection"]="snapshot", hub_id: str | None=None, schema: dict[str,Any] | None=None) -> dict:
+    """Create a private data channel owned by you. Optionally place it in a hub you can edit. Snapshot is latest JSON state; collection accumulates producer-keyed records. Optional local JSON Schema validates a snapshot or each collection record. Omit schema for flexible JSON."""
     if mode not in ("snapshot","collection"): raise ValueError("Invalid channel mode")
-    return create("channel",title,mode,hub_id)
+    return create("channel",title,mode,hub_id,schema)
 
 def create_artifact(title: str) -> dict:
     """Create a private shared artifact owned by you. Open its view_url in Tayori. Save declarative HTML/CSS with update_artifact; use approved channel bindings for live values."""
@@ -246,8 +261,32 @@ def get_channel(channel_id: str, version: int | None=None) -> dict:
         role=effective(c,r,actor)
         if r["mode"]=="collection":
             if version is not None: raise ValueError("Collections use list_channel_records")
-            return public(r,role)
-        return read_version(c,r,role,version)
+            return public(r,role)|contracts.current(c,channel_id)
+        return read_version(c,r,role,version)|contracts.current(c,channel_id)
+
+def get_channel_schema(channel_id: str, schema_version: int | None=None) -> dict:
+    """Read the current or a retained channel schema revision, bindable scalar paths and revision list. Viewer access required. Schema version 0 means flexible JSON before any schema changes."""
+    with transaction() as c:
+        scope,actor=principal(c)
+        require(c,scope,channel_id,actor,1,"channel")
+        return contracts.current(c,channel_id,schema_version)|{"history":contracts.revision_list(c,channel_id)}
+
+def _set_schema(c,r,actor,schema,expected_schema_version,admin=False):
+    if r["kind"]!="channel": raise ValueError("Schema is only available for channels")
+    state,changed=contracts.change(c,r,schema,expected_schema_version)
+    if changed:
+        audit(c,r,actor,"schema_updated",{"schema_version":state["schema_version"],"enforced":schema is not None},admin)
+    return state
+
+def set_channel_schema(channel_id: str, schema: dict[str,Any] | None, expected_schema_version: int) -> dict:
+    """Channel owner only: define or change optional JSON Schema (null disables it). Read get_channel_schema first and use its schema_version. Existing live data and active artifact mappings must remain compatible."""
+    with transaction(True) as c:
+        scope,actor=principal(c)
+        return _set_schema(c,require(c,scope,channel_id,actor,4,"channel"),actor,schema,expected_schema_version)
+
+def admin_set_schema(scope,channel_id,schema,expected_schema_version):
+    with transaction(True) as c:
+        return _set_schema(c,resource(c,scope,channel_id),scope,schema,expected_schema_version,True)
 
 def publish_channel(channel_id: str, value: Any, expected_version: int) -> dict:
     """Publish JSON snapshot using the last observed version (0 for empty). Contributor or higher required."""
@@ -257,6 +296,7 @@ def publish_channel(channel_id: str, value: Any, expected_version: int) -> dict:
         scope,actor=principal(c)
         r=require(c,scope,channel_id,actor,2,"channel")
         if r["mode"]!="snapshot": raise ValueError("Use publish_channel_records for collections")
+        contracts.validate(contracts.validator(contracts.current(c,channel_id)["schema"]),value)
         return write_version(c,r,actor,raw,expected_version)
 
 def publish_channel_records(channel_id: str, records: dict[str, Any], idempotency_key: str) -> dict:
@@ -277,6 +317,8 @@ def publish_channel_records(channel_id: str, records: dict[str, Any], idempotenc
             if old["fingerprint"]!=fingerprint: raise ValueError("Idempotency key conflict")
             return {"id":channel_id,"version":old["version"],"replayed":True}
         if c.execute("SELECT count(*) FROM shared_operations WHERE resource_id=?",(channel_id,)).fetchone()[0]>=MAX_OPERATIONS: raise ValueError("Collection operation limit reached")
+        validator=contracts.validator(contracts.current(c,channel_id)["schema"])
+        for value in records.values(): contracts.validate(validator,value)
         v=r["version"]+1
         # Individual sequence values keep incremental pagination unambiguous.
         for key,value in records.items():
@@ -324,7 +366,9 @@ def update_artifact(artifact_id: str, html: str, expected_version: int) -> dict:
 
 def admin_resources(scope):
     with transaction() as c:
-        return [{"resource":dict(r),"permissions":permissions(c,r)} for r in c.execute("SELECT * FROM shared_resources WHERE workspace=? ORDER BY kind,title,id",(scope,))]
+        return [{"resource":dict(r),"permissions":permissions(c,r)} |
+                ({"contract":contracts.current(c,r["id"]),"schema_history":contracts.revision_list(c,r["id"])} if r["kind"]=="channel" else {})
+                for r in c.execute("SELECT * FROM shared_resources WHERE workspace=? ORDER BY kind,title,id",(scope,))]
 
 def admin_change(scope,rid,target,action,role=None):
     with transaction(True) as c:
