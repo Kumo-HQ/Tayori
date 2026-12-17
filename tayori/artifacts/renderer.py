@@ -7,8 +7,8 @@ from html.parser import HTMLParser
 ALLOWED = frozenset("main section article aside header footer nav div span p h1 h2 h3 h4 h5 h6 strong b em i u s small mark sub sup blockquote pre code ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td figure figcaption details summary hr br img progress meter template".split())
 VOID = frozenset(("hr","br","img","col"))
 DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea title noembed noframes plaintext select button form audio video canvas".split())
-ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value".split())
-IMAGE = re.compile(r"data:image/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+\Z")
+ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image".split())
+IMAGE_ID = re.compile(r"[0-9a-f-]{36}\Z")
 
 def safe_css(css):
     """Conservative resource-free CSS subset. Reject, rather than rewrite, suspicious blocks.
@@ -53,8 +53,7 @@ class Template(HTMLParser):
         safe={}
         for k,v in attrs:
             if k in ATTR and v is not None and (k!="style" or safe_css(v)): safe[k]=v
-            elif tag=="img" and k=="src" and v and IMAGE.fullmatch(v): safe[k]=v
-        if tag=="img" and "src" not in safe: return
+        if tag=="img" and not IMAGE_ID.fullmatch(safe.get("data-tayori-image","")): return
         self.output.append("<"+tag+"".join(" "+k+'="'+html.escape(v,quote=True)+'"' for k,v in safe.items())+">")
         if tag not in VOID: self.stack.append(tag)
 
@@ -96,6 +95,20 @@ RUNTIME = r"""
   const text = v => v === undefined || v === null ? '—' : typeof v === 'object' ? '—' : String(v);
   const elements = (node,selector) => [...node.querySelectorAll(selector)];
   const repeaters = new Map();
+  const images = new Map();
+  function updateImages(incoming) {
+    for (const [id,url] of images) if (!Object.prototype.hasOwnProperty.call(incoming,id)) {
+      URL.revokeObjectURL(url); images.delete(id);
+    }
+    for (const [id,blob] of Object.entries(incoming)) {
+      if (!images.has(id) && blob instanceof Blob) images.set(id,URL.createObjectURL(blob));
+    }
+    for (const el of elements(root,'img[data-tayori-image]')) {
+      const url=images.get(el.getAttribute('data-tayori-image'));
+      if(url) {if(el.getAttribute('src')!==url) el.src=url;}
+      else el.removeAttribute('src');
+    }
+  }
   for (const host of elements(root,'[data-tayori-repeat]')) {
     const template = [...host.children].find(e=>e.tagName==='TEMPLATE');
     if (template) repeaters.set(host,template.content.cloneNode(true));
@@ -141,6 +154,7 @@ RUNTIME = r"""
         else el.value=0;
       }
     }
+    updateImages(event.data.images || {});
     document.documentElement.dataset.theme=event.data.theme==='dark'?'dark':'light';
   });
 })();
@@ -152,7 +166,7 @@ def document(source):
     parser.close()
     body,css=parser.result()
     nonce=secrets.token_urlsafe(24)
-    csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src blob:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     # This document is only assigned to an iframe with sandbox="allow-scripts", never served as same-origin HTML.
     return ("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             "<meta http-equiv='Content-Security-Policy' content=\""+html.escape(csp,quote=True)+"\">"

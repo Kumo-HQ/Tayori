@@ -15,7 +15,9 @@ from tayori.core.database import run
 from tayori.core.identity import identity, workspace
 from tayori.core.migrations import initialize_database
 from tayori.resources import service as r
-from tayori.artifacts import web, bindings as b
+from tayori.artifacts import web, bindings as b, images
+from tayori.attachments.storage import store_attachment
+import base64
 from tayori.web.views import page
 
 try:
@@ -53,6 +55,10 @@ class LiveBrowser(unittest.TestCase):
                 <progress data-tayori-value="metrics.cpu" max="100"></progress><p id="label" data-tayori-text="metrics.label"></p></section>
                 <section class="card"><h2>Recent events</h2><ul id="events" data-tayori-repeat="events.items"><template><li data-tayori-text="item.title"></li></template></ul></section></div>
                 <script>parent.__unsafe=true</script><img src="https://blocked.invalid/image" onerror="parent.__unsafe=true"><div class="remote"></div>'''
+                png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf0sAAAAASUVORK5CYII=")
+                aid=store_attachment("chart.png","image/png",png)["id"]
+                images.link_artifact_image(a,aid)
+                source+=f'<img id="chart" data-tayori-image="{aid}" alt="Chart">'
                 r.update_artifact(a,source,0)
                 identity.set("producer")
                 r.publish_channel(ch,{"cpu":23,"label":"<img src=x onerror=alert(1)>"},0)
@@ -76,6 +82,8 @@ class LiveBrowser(unittest.TestCase):
                             screen.goto(f"http://127.0.0.1:{port}/dashboard/artifact/{a}")
                             frame=screen.frame_locator("#artifact-frame")
                             expect(frame.locator("#cpu")).to_have_text("23",timeout=10000)
+                            expect(frame.locator("#chart")).to_have_attribute("src",__import__("re").compile(r"^blob:"),timeout=10000)
+                            expect(frame.locator("#chart")).to_have_js_property("naturalWidth",1,timeout=10000)
                             expect(frame.locator("#cpu")).to_have_css("font-size","36px")
                             expect(frame.locator("#events li")).to_have_text("First event")
                             expect(frame.locator("#label")).to_have_text("<img src=x onerror=alert(1)>")
@@ -95,6 +103,8 @@ class LiveBrowser(unittest.TestCase):
                             expect(frame.locator("#cpu")).to_have_text("71")
                             self.assertIsNone(frame.locator("body").evaluate("el=>window.__sameDocument"))
                             identity.set("owner")
+                            images.unlink_artifact_image(a,aid)
+                            expect(frame.locator("#chart")).not_to_have_attribute("src",__import__("re").compile(r".+"),timeout=10000)
                             b.revoke_artifact_binding(a,"metrics",1)
                             expect(frame.locator("#cpu")).to_have_text("—",timeout=10000)
                             expect(screen.locator("#artifact-status")).to_contain_text("unavailable")

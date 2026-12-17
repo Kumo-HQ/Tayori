@@ -9,7 +9,10 @@ from tayori.core.database import run
 from tayori.core.identity import identity, workspace
 from tayori.core.migrations import initialize_database
 from tayori.resources import service as r
-from tayori.artifacts import bindings as b, renderer, web
+from tayori.artifacts import bindings as b, renderer, web, images
+from tayori.attachments.storage import store_attachment, attachment_access, delete_unattached_file
+from tayori.attachments.service import get_attachment_download_urls
+import base64
 from tayori.web.views import page
 
 class Artifacts(unittest.TestCase):
@@ -111,6 +114,7 @@ class Artifacts(unittest.TestCase):
         self.assertNotIn("evil.test",doc)
         self.assertNotIn("alert(",doc)
         self.assertNotIn("onclick",doc)
+        self.assertNotIn("data:image",doc)
         self.assertNotIn("http-equiv=\"refresh",doc)
         self.assertIn('data-tayori-text="metrics.cpu"',doc)
         self.assertIn("connect-src &#x27;none&#x27;",doc)
@@ -120,6 +124,38 @@ class Artifacts(unittest.TestCase):
         self.assertNotIn("evil.test",css)
         self.assertFalse(renderer.safe_css("@import /*comment*/ 'https://evil.test/x';"))
         self.assertFalse(renderer.safe_css("background:u/**/rl(https://evil.test/x)"))
+
+    def test_image_references_and_no_inline_binary(self):
+        png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf0sAAAAASUVORK5CYII=")
+        aid=store_attachment("chart.png","image/png",png)["id"]
+        r.grant_access(self.a,"viewer","viewer")
+        identity.set("viewer")
+        with self.assertRaises(ValueError): get_attachment_download_urls([aid])
+        with self.assertRaises(ValueError): images.link_artifact_image(self.a,aid)
+        identity.set("creator")
+        images.link_artifact_image(self.a,aid)
+        with self.assertRaises(ValueError): delete_unattached_file(aid)
+        with self.assertRaises(ValueError): r.update_artifact(self.a,'<img src="data:image/png;base64,AAAA">',0)
+        r.update_artifact(self.a,f'<img data-tayori-image="{aid}" alt="Chart">',0)
+        payload,_=web.state("alice",self.a,-1)
+        self.assertEqual(payload["images"][0]["id"],aid)
+        self.assertNotIn("data:image",payload["document"])
+        self.assertIn("img-src blob:",payload["document"])
+        ch=r.create_channel("Photos")["id"]
+        with self.assertRaises(ValueError): r.publish_channel(ch,{"image":"data:image/png;base64,AAAA"},0)
+        with self.assertRaises(ValueError): r.publish_channel(ch,{"image_base64":"AAAA"},0)
+        with self.assertRaises(ValueError): r.publish_channel(ch,{"image":"A"*2048},0)
+        r.publish_channel(ch,{"attachment_id":aid},0)
+        identity.set("viewer")
+        self.assertEqual(images.list_artifact_images(self.a)[0]["id"],aid)
+        self.assertIn("download_url",get_attachment_download_urls([aid])[0])
+        workspace.set("bob")
+        with self.assertRaises(ValueError): get_attachment_download_urls([aid])
+        workspace.set("alice")
+        identity.set("creator")
+        images.unlink_artifact_image(self.a,aid)
+        identity.set("viewer")
+        with self.assertRaises(ValueError): get_attachment_download_urls([aid])
 
     def test_web_refresh(self):
         self.propose()

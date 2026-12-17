@@ -9,3 +9,8 @@ def initialize(c):
         PRIMARY KEY(artifact_id,alias)
     )""")
     c.execute("CREATE INDEX IF NOT EXISTS artifact_bindings_channel ON artifact_bindings(channel_id)")
+    c.execute("""CREATE TABLE IF NOT EXISTS artifact_images (
+        artifact_id TEXT NOT NULL, attachment_id TEXT NOT NULL,
+        PRIMARY KEY(artifact_id,attachment_id)
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS artifact_images_attachment ON artifact_images(attachment_id)")

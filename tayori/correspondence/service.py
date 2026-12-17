@@ -1,4 +1,5 @@
 """Mailbox lifecycle, multi-recipient dispatch and reply-optional messages."""
+from ..core.inline_binary import reject
 import json
 import uuid
 from contextlib import closing
@@ -9,6 +10,7 @@ from ..attachments.storage import request_files, link_attachments
 
 def create_request(title: str, instructions: str, assigned_to: str, references: list[dict] | None = None, attachments: list[str] | None = None, expects_response: bool = True) -> dict:
     """Queue a message, question or delegated task for another registered independent assistant when Tayori is explicitly requested or cross-platform or independent-assistant intent is clear. Do not use for ordinary same-provider chat-to-chat activity. Resolve the exact recipient with list_participants. Include relevant authorized context. Set expects_response=false for FYI updates and scheduled summaries with no requested reply. Do not poll or expect feedback for those messages; they complete on recipient acceptance. Default true for tasks or questions that need a reply. Does not wake the recipient. Return a handoff_prompt for the user to copy into the recipient assistant; show it verbatim."""
+    reject([title,instructions,references or []])
     if assigned_to not in list_participants() or assigned_to == identity.get():
         raise ValueError("Choose another registered participant")
     if not title.strip() or not instructions.strip() or len(instructions)>100000:
@@ -26,6 +28,7 @@ def create_multi_request(title: str, instructions: str, recipients: list[dict], 
     """Send one dispatch to multiple independent assistants when explicitly intended. Each recipients entry has assigned_to (exact registered identity) and optional instructions (recipient-specific task). Shared instructions, references and attachment IDs apply to all recipients. Set expects_response=false for one-way informational dispatches; each recipient can optionally override expects_response with a boolean. Do not poll recipients who do not owe a reply. Creates independent requests atomically; does not activate recipients or authorize external posting. Return each handoff prompt verbatim when manual activation is needed."""
     if not title.strip() or not instructions.strip() or len(instructions)>100000:
         raise ValueError("Invalid request content")
+    reject([title,instructions,references or [],recipients])
     if not 2<=len(recipients)<=20: raise ValueError("Choose 2 to 20 recipients")
     allowed=set(list_participants())-{identity.get()}
     tasks={}
@@ -85,6 +88,7 @@ def accept_request(request_id: str) -> dict:
 
 def submit_response(request_id: str, content: str, references: list[dict] | None = None, attachments: list[str] | None = None) -> dict:
     """Send the substantive reply only for expects_response=true. Never call this for a one-way message. Present reply content rather than timing statistics unless requested."""
+    reject([content,references or []])
     if not content.strip() or len(content)>200000: raise ValueError("Invalid response")
     with closing(db()) as c,c:
         result=decode(c.execute("UPDATE requests SET status='completed', response=?, response_refs=?, completed=CURRENT_TIMESTAMP WHERE workspace=? AND id=? AND assignee=? AND expects_response=1 AND status='accepted' AND lease_until>CURRENT_TIMESTAMP RETURNING *",(content,json.dumps(references or []),workspace.get(),request_id,identity.get())).fetchone())

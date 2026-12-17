@@ -1,4 +1,5 @@
 """Transaction-scoped authorization for hubs, channels and artifact source."""
+from ..core.inline_binary import clean, reject
 import hashlib
 import json
 import os
@@ -184,7 +185,7 @@ def write_version(c,r,actor,raw,expected_version):
 def read_version(c,r,role,version):
     row=c.execute("SELECT version,author,value,created FROM shared_versions WHERE resource_id=? AND version=?",(r["id"],r["version"] if version is None else version)).fetchone()
     if not row and (version is not None or r["version"]!=0): raise ValueError("Version not available")
-    return public(r,role)|{"revision":dict(row)|{"value":json.loads(row["value"])} if row else None}
+    return public(r,role)|{"revision":dict(row)|{"value":clean(json.loads(row["value"]))} if row else None}
 
 def get_channel(channel_id: str, version: int | None=None) -> dict:
     """Read an accessible channel's latest snapshot or collection metadata. Optionally read a retained snapshot version."""
@@ -199,6 +200,7 @@ def get_channel(channel_id: str, version: int | None=None) -> dict:
 
 def publish_channel(channel_id: str, value: Any, expected_version: int) -> dict:
     """Publish JSON snapshot using the last observed version (0 for empty). Contributor or higher required."""
+    reject(value)
     raw=encode(value)
     with transaction(True) as c:
         scope,actor=principal(c)
@@ -210,6 +212,7 @@ def publish_channel_records(channel_id: str, records: dict[str, Any], idempotenc
     """Atomically upsert up to 50 collection records keyed by stable source ID. Keys are isolated by authenticated producer. Reuse the same idempotency key only for an identical batch."""
     if not 1<=len(records)<=50 or not 1<=len(idempotency_key)<=128 or any(not 1<=len(k)<=200 for k in records):
         raise ValueError("Invalid batch size, record key or idempotency key")
+    reject(records)
     raw=encode(records)
     fingerprint=hashlib.sha256(raw.encode()).hexdigest()
     with transaction(True) as c:
@@ -249,7 +252,7 @@ def list_channel_records(channel_id: str, after: int=0, limit: int=20) -> dict:
         for row in c.execute("SELECT producer,producer_id,source_key,value,version FROM shared_records WHERE resource_id=? AND version>? ORDER BY version LIMIT ?",(channel_id,after,limit+1)):
             size+=len(row["value"].encode())
             if len(rows)>=limit or (rows and size>MAX_VALUE): break
-            rows.append(dict(row)|{"value":json.loads(row["value"])})
+            rows.append(dict(row)|{"value":clean(json.loads(row["value"]))})
         cursor=rows[-1]["version"] if rows else after
         return {"records":rows,"next_cursor":cursor,"has_more":cursor<r["version"],"version":r["version"]}
 
@@ -262,6 +265,7 @@ def get_artifact(artifact_id: str, version: int | None=None) -> dict:
 
 def update_artifact(artifact_id: str, html: str, expected_version: int) -> dict:
     """Save a new HTML source revision as an editor or owner. Use expected_version to avoid overwriting another agent's changes. The native view updates automatically. Use declarative HTML/CSS (no custom scripts or external URLs) and data-tayori-text / data-tayori-repeat for live projections."""
+    reject(html)
     raw=encode(html)
     with transaction(True) as c:
         scope,actor=principal(c)

@@ -6,7 +6,7 @@ from urllib.parse import parse_qs
 from fastapi import Request, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from ..resources import service as r
-from . import bindings, renderer
+from . import bindings, renderer, images
 
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"}
 
@@ -15,9 +15,9 @@ VIEWER_JS = r"""
  const frame=document.getElementById('artifact-frame'), status=document.getElementById('artifact-status');
  const revision=document.getElementById('artifact-revision');
  const url=frame.dataset.stateUrl;
- let version=-1, etag='', latest={}, loaded=false, stopped=false, timer, active=false, liveLabel='Live';
+ let version=-1, etag='', latest={}, assets=Object.create(null), loaded=false, stopped=false, timer, active=false, liveLabel='Live';
  const send=()=>{if(loaded && frame.contentWindow) frame.contentWindow.postMessage({
-   type:'tayori:artifact-data',bindings:latest,theme:document.documentElement.dataset.theme
+   type:'tayori:artifact-data',bindings:latest,images:assets,theme:document.documentElement.dataset.theme
  },'*')};
  frame.addEventListener('load',()=>{loaded=true;send()});
  new MutationObserver(send).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
@@ -28,11 +28,22 @@ VIEWER_JS = r"""
    if(document.hidden){active=false;schedule();return;}
    try{
      const res=await fetch(url+'?known_version='+version,{credentials:'same-origin',cache:'no-store',headers:etag?{'If-None-Match':etag}:{},signal:AbortSignal.timeout(10000)});
-     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};stopped=true;status.textContent='Access unavailable. Sign in again to continue.';return;}
+     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};assets=Object.create(null);stopped=true;status.textContent='Access unavailable. Sign in again to continue.';return;}
      if(res.status===304){status.textContent=liveLabel;return;}
      if(!res.ok)throw Error('Refresh failed');
      const state=await res.json();
      latest=state.bindings;
+     const incoming=Object.create(null);
+     for(const image of state.images || []){
+       if(!/^[0-9a-f-]{36}$/.test(image.id))continue;
+       if(Object.prototype.hasOwnProperty.call(assets,image.id)) incoming[image.id]=assets[image.id];
+       else {
+         const res=await fetch(url.replace(/\/state$/,'/image/')+image.id,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(10000)});
+         if(res.ok) incoming[image.id]=await res.blob();
+         else throw Error('Image unavailable');
+       }
+     }
+     assets=incoming;
      if(state.version!==version){
        if(typeof state.document!=='string')throw Error('Missing layout');
        version=state.version;loaded=false;frame.srcdoc=state.document;revision.textContent='Revision '+version;
@@ -41,11 +52,11 @@ VIEWER_JS = r"""
      const unavailable=Object.values(latest).some(b=>b.status==='unavailable');
      liveLabel=unavailable?'Live · Some bindings unavailable':'Live';status.textContent=liveLabel;
    }catch{
-     latest={};send();etag='';status.textContent='Connection interrupted · Retrying';
+     latest={};assets=Object.create(null);send();etag='';status.textContent='Connection interrupted · Retrying';
    }finally{active=false;schedule();}
  }
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){clearTimeout(timer);refresh()}});
- window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);latest={};frame.srcdoc=''});
+ window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);latest={};assets=Object.create(null);frame.srcdoc=''});
  window.addEventListener('pageshow',()=>{if(stopped){stopped=false;version=-1;etag='';refresh()}});
  refresh();
 })();
@@ -55,7 +66,7 @@ def state(scope, artifact_id, known_version):
     with r.transaction() as c:
         a=r.resource(c,scope,artifact_id)
         if a["kind"]!="artifact": raise ValueError("Artifact not available")
-        payload={"version":a["version"],"bindings":bindings.data(c,a)}
+        payload={"version":a["version"],"bindings":bindings.data(c,a),"images":images.metadata(c,artifact_id)}
         etag='"'+hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()+'"'
         if a["version"]!=known_version:
             rev=r.read_version(c,a,"owner",None)["revision"]
@@ -105,6 +116,20 @@ def install(app,current,origin,page):
         if known_version==payload["version"] and request.headers.get("if-none-match")==etag:
             return Response(status_code=304,headers=headers)
         return JSONResponse(payload,headers=headers)
+
+    @app.get("/dashboard/artifact/{artifact_id}/image/{attachment_id}")
+    def get_image(request:Request,artifact_id:str,attachment_id:str):
+        user=current(request)
+        if not user: raise HTTPException(401)
+        with r.transaction() as c:
+            row=c.execute("""SELECT a.data,a.mime_type FROM artifact_images i
+                JOIN shared_resources s ON s.id=i.artifact_id
+                JOIN attachments a ON a.id=i.attachment_id AND a.workspace=s.workspace
+                WHERE i.artifact_id=? AND i.attachment_id=? AND s.workspace=? AND s.kind='artifact'""",
+                (artifact_id,attachment_id,user["id"])).fetchone()
+            from ..core.config import INLINE_IMAGE_TYPES
+            if not row or row["mime_type"] not in INLINE_IMAGE_TYPES: raise HTTPException(404)
+            return Response(row["data"],media_type=row["mime_type"],headers=HEADERS|{"Content-Security-Policy":"default-src 'none'; sandbox"})
 
     @app.post("/dashboard/artifact-binding")
     async def manage_binding(request:Request):

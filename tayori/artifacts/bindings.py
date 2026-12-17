@@ -3,6 +3,7 @@
 A binding is a deliberate delegation to all current and future artifact viewers.
 It never grants raw channel access. The artifact owner must retain channel read access.
 """
+from ..core.inline_binary import clean
 import json
 import re
 from typing import Literal
@@ -127,6 +128,7 @@ def invalidate(c, rid, target=None):
         c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND channel_id=? AND artifact_owner=?",(rid,target))
 
 def project(value, fields):
+    value=clean(value)
     result={}
     for name,path in fields.items():
         current=value

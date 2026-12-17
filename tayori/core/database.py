@@ -1,4 +1,5 @@
 """SQLite connection and row decoding helpers; existing storage format is unchanged."""
+from .inline_binary import clean
 import json
 import os
 import sqlite3
@@ -18,6 +19,9 @@ def decode(row):
     for key in ("refs", "response_refs"):
         if result.get(key) is not None:
             result[key] = json.loads(result[key])
+    if "instructions" in result and "assignee" in result:
+        for key in ("title","instructions","response","refs","response_refs"):
+            if key in result: result[key]=clean(result[key])
     if "expects_response" in result:
         result["expects_response"] = bool(result["expects_response"])
     return result

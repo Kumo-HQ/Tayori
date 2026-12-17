@@ -8,18 +8,27 @@ from ..core.database import db, run
 from ..core.identity import identity, workspace
 from .storage import attachment_access, attachment_meta
 
-def get_attachment_download_url(attachment_id: str) -> dict:
-    """Preferred attachment retrieval for image analysis and original files. Return a private URL valid for five minutes, scoped to one authorized attachment. Fetch it directly with an image/vision tool, browser, or runtime; do not read Base64 chunks. Anyone holding the URL can read this one file until expiration; keep it private. If the link expires, request another once when needed."""
-    token = secrets.token_urlsafe(32)
+def get_attachment_download_urls(attachment_ids: list[str]) -> list[dict]:
+    """Generate up to 50 private original-file URLs in one call; all attachments must be authorized. Download needed images directly for vision, never as Base64."""
+    if not 1<=len(attachment_ids)<=50: raise ValueError("Provide 1–50 attachment IDs")
     owner, who = workspace.get(), identity.get()
+    base = os.getenv("PUBLIC_URL", "http://localhost:8000").rstrip("/")
+    result=[]
     with closing(db()) as c, c:
         c.execute("BEGIN IMMEDIATE")
-        row = attachment_access(c, attachment_id)
         c.execute("DELETE FROM attachment_downloads WHERE expires<=unixepoch() OR NOT EXISTS (SELECT 1 FROM attachments WHERE id=attachment_downloads.attachment_id AND workspace=attachment_downloads.workspace)")
-        c.execute("INSERT INTO attachment_downloads(token_hash,attachment_id,workspace,participant,expires) VALUES (?,?,?,?,unixepoch()+?)",
-                  (hashlib.sha256(token.encode()).hexdigest(), attachment_id, owner, who, ATTACHMENT_DOWNLOAD_TTL))
-    base = os.getenv("PUBLIC_URL", "http://localhost:8000").rstrip("/")
-    return {**attachment_meta(row), "download_url": f"{base}/api/attachment-download/{attachment_id}?token={token}", "expires_in": ATTACHMENT_DOWNLOAD_TTL}
+        for attachment_id in dict.fromkeys(attachment_ids):
+            row = attachment_access(c, attachment_id)
+            token = secrets.token_urlsafe(32)
+            c.execute("INSERT INTO attachment_downloads(token_hash,attachment_id,workspace,participant,expires) VALUES (?,?,?,?,unixepoch()+?)",
+                      (hashlib.sha256(token.encode()).hexdigest(), attachment_id, owner, who, ATTACHMENT_DOWNLOAD_TTL))
+            result.append({**attachment_meta(row), "download_url": f"{base}/api/attachment-download/{attachment_id}?token={token}", "expires_in": ATTACHMENT_DOWNLOAD_TTL})
+    return result
+
+
+def get_attachment_download_url(attachment_id: str) -> dict:
+    """Return a private five-minute original-file URL for direct image/vision or binary retrieval. Keep it private; never read encoded chunks or store the URL as a persistent reference."""
+    return get_attachment_download_urls([attachment_id])[0]
 
 
 def prepare_attachment_upload() -> dict:

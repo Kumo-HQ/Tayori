@@ -194,7 +194,7 @@ def install(app, run, db):
             ids=[r[0] for r in c.execute("SELECT attachment_id FROM request_attachments WHERE request_id=?",(request_id,))]
             c.execute("DELETE FROM request_attachments WHERE request_id=?",(request_id,))
             for aid in ids:
-                c.execute("DELETE FROM attachments WHERE id=? AND workspace=? AND NOT EXISTS(SELECT 1 FROM request_attachments WHERE attachment_id=attachments.id)",(aid,user["id"]))
+                c.execute("DELETE FROM attachments WHERE id=? AND workspace=? AND NOT EXISTS(SELECT 1 FROM request_attachments WHERE attachment_id=attachments.id) AND NOT EXISTS(SELECT 1 FROM artifact_images WHERE attachment_id=attachments.id)",(aid,user["id"]))
         return RedirectResponse("/dashboard/correspondence",303)
     @app.post("/dashboard/participants")
     async def manage_participant(request:Request):

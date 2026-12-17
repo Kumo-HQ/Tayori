@@ -16,8 +16,11 @@ def attachment_access(c, aid, owner=None, who=None):
     who=identity.get() if who is None else who
     row=c.execute("""SELECT a.* FROM attachments a WHERE a.id=? AND a.workspace=? AND
       (a.uploader=? OR EXISTS(SELECT 1 FROM request_attachments l JOIN requests r ON r.id=l.request_id
-      WHERE l.attachment_id=a.id AND r.workspace=a.workspace AND (r.creator=? OR r.assignee=?)))""",
-      (aid,owner,who,who,who)).fetchone()
+      WHERE l.attachment_id=a.id AND r.workspace=a.workspace AND (r.creator=? OR r.assignee=?))
+      OR EXISTS(SELECT 1 FROM artifact_images i JOIN shared_resources s ON s.id=i.artifact_id
+        WHERE i.attachment_id=a.id AND s.workspace=a.workspace AND s.kind='artifact'
+        AND (s.owner=? OR EXISTS(SELECT 1 FROM shared_grants g WHERE g.resource_id=s.id AND g.participant=? AND g.role IN ('viewer','contributor','editor')))))""",
+      (aid,owner,who,who,who,who,who)).fetchone()
     if not row: raise ValueError("Attachment not found")
     return row
 
@@ -52,6 +55,6 @@ def link_attachments(c, request_id, ids, direction):
 def delete_unattached_file(attachment_id: str) -> dict:
     """Delete your own unlinked upload."""
     with closing(db()) as c,c:
-        n=c.execute("DELETE FROM attachments WHERE id=? AND workspace=? AND uploader=? AND NOT EXISTS(SELECT 1 FROM request_attachments WHERE attachment_id=attachments.id)",(attachment_id,workspace.get(),identity.get())).rowcount
+        n=c.execute("DELETE FROM attachments WHERE id=? AND workspace=? AND uploader=? AND NOT EXISTS(SELECT 1 FROM request_attachments WHERE attachment_id=attachments.id) AND NOT EXISTS(SELECT 1 FROM artifact_images WHERE attachment_id=attachments.id)",(attachment_id,workspace.get(),identity.get())).rowcount
         if not n: raise ValueError("File unavailable or attached")
     return {"deleted":True}

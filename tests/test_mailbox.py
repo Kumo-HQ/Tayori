@@ -147,6 +147,7 @@ class NativeAttachment(unittest.TestCase):
                 "list_activity", "get_channel", "publish_channel", "publish_channel_records",
                 "list_channel_records", "get_artifact", "update_artifact",
                 "bind_artifact_channel", "list_artifact_bindings", "approve_artifact_binding", "revoke_artifact_binding", "get_artifact_data",
+                "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image",
             ])
 
             for tool_name in ("create_request", "create_multi_request"):
@@ -188,7 +189,17 @@ class NativeAttachment(unittest.TestCase):
                 result = rpc("tools/call", {"name": "read_attachment_chunk",
                                            "arguments": {"attachment_id": meta["id"]}})
                 self.assertFalse(result.get("isError", False), result)
-                self.assertEqual(base64.b64decode(json.loads(result["content"][0]["text"])["content_base64"]), png)
+                fallback=json.loads(result["content"][0]["text"])
+                self.assertNotIn("content_base64",fallback)
+                self.assertEqual(fallback["transfer"],"binary_url")
+                url=urlsplit(fallback["download_url"])
+                self.assertEqual(client.get(url.path+"?"+url.query).content,png)
+                normal=rpc("tools/call",{"name":"get_attachment","arguments":{"attachment_id":meta["id"]}})
+                self.assertTrue(all(x["type"]=="text" for x in normal["content"]))
+                self.assertNotIn("content_base64",normal["content"][0]["text"])
+                bulk=rpc("tools/call",{"name":"get_attachment_download_urls","arguments":{"attachment_ids":[meta["id"]]}})
+                self.assertFalse(bulk.get("isError",False))
+                self.assertIn("download_url",bulk["content"][0]["text"])
                 result = rpc("tools/call", {"name": "upload_hosted_attachment",
                              "arguments": {"file": {**file, "download_url": "https://example.com/test.png"}}})
                 self.assertTrue(result["isError"])
