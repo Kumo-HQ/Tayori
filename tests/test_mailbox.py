@@ -147,7 +147,7 @@ class NativeAttachment(unittest.TestCase):
                 "list_activity", "get_channel", "publish_channel", "publish_channel_records",
                 "list_channel_records", "get_artifact", "update_artifact",
                 "bind_artifact_channel", "list_artifact_bindings", "approve_artifact_binding", "revoke_artifact_binding", "get_artifact_data",
-                "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image",
+                "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload",
             ])
 
             for tool_name in ("create_request", "create_multi_request"):
@@ -214,6 +214,70 @@ class NativeAttachment(unittest.TestCase):
                 result = call(name, arguments, caller)
                 self.assertFalse(result.get("isError", False), result)
                 return json.loads(result["content"][0]["text"])
+
+            # A runtime can get a scoped upload URL via MCP and POST bytes without its OAuth token.
+            upload_schema = tools["prepare_binary_upload"]["inputSchema"]
+            self.assertEqual(set(upload_schema["required"]), {"filename","mime_type","size"})
+            self.assertNotIn("content_base64", upload_schema["properties"])
+            self.assertIn("AI agents must not call", tools["upload_attachment"]["description"])
+            from tayori.mcp_api.instructions import INSTRUCTIONS
+            self.assertIn("Agents must NEVER generate", INSTRUCTIONS)
+            args_upload = {"filename":"original.png","mime_type":"image/png","size":len(png)}
+            def grant(caller=token):
+                g=success("prepare_binary_upload",args_upload,caller)
+                self.assertEqual(g["method"],"POST")
+                self.assertEqual(g["expires_in"],300)
+                self.assertTrue(g["single_use"])
+                self.assertEqual(g["headers"],{"Content-Type":"image/png"})
+                return urlsplit(g["upload_url"]).path
+            self.assertEqual(client.post("/mcp",headers={"Accept":headers["Accept"]},json={
+                "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prepare_binary_upload","arguments":args_upload}}).status_code,401)
+            self.assertTrue(call("prepare_binary_upload",args_upload|{"size":0})["isError"])
+            self.assertTrue(call("prepare_binary_upload",args_upload|{"size":10**12})["isError"])
+            self.assertTrue(call("prepare_binary_upload",args_upload|{"filename":"../x.png"})["isError"])
+            url=grant()
+            self.assertEqual(client.post(url[:-1]+("A" if url[-1]!="A" else "B"),content=png,headers={"Content-Type":"image/png"}).status_code,404)
+            self.assertEqual(client.get(url).status_code,401)
+            self.assertEqual(client.post(url,content=png,headers={"Content-Type":"text/plain"}).status_code,415)
+            self.assertEqual(client.post(url,content=png,headers={"Content-Type":"image/png","Content-Encoding":"gzip"}).status_code,415)
+            self.assertEqual(client.post(url,content=png[:-1],headers={"Content-Type":"image/png"}).status_code,400)
+            response=client.post(url,content=png,headers={"Content-Type":"image/png"})
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.headers["cache-control"],"no-store")
+            uploaded=response.json()
+            self.assertEqual(set(uploaded),{"id","filename","mime_type","size","sha256"})
+            self.assertEqual(uploaded["sha256"],hashlib.sha256(png).hexdigest())
+            self.assertEqual(uploaded["size"],len(png))
+            self.assertEqual(client.post(url,content=png,headers={"Content-Type":"image/png"}).status_code,404)
+            self.assertTrue(call("get_attachment_download_url",{"attachment_id":uploaded["id"]},token+"-reader")["isError"])
+            url_download=urlsplit(success("get_attachment_download_url",{"attachment_id":uploaded["id"]})["download_url"])
+            self.assertEqual(client.get(url_download.path+"?"+url_download.query).content,png)
+
+            # Expiration and race-safe replay prevention.
+            expired=grant()
+            run("UPDATE binary_upload_grants SET expires=0")
+            self.assertEqual(client.post(expired,content=png,headers={"Content-Type":"image/png"}).status_code,404)
+            raced=grant()
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                statuses=list(pool.map(lambda _:client.post(raced,content=png,headers={"Content-Type":"image/png"}).status_code,range(2)))
+            self.assertEqual(sorted(statuses),[200,404])
+
+            # OAuth-issued grant works without leaking OAuth credentials and stays workspace-scoped.
+            oauth="test-oauth-only-upload-token"
+            run("INSERT INTO participants(owner,name,token_hash) VALUES (?,?,NULL)",("oauth-workspace","oauth-agent"))
+            run("INSERT INTO oauth_tokens(hash,client,owner,participant,expires) VALUES (?,?,?,?,unixepoch()+3600)",
+                (hashlib.sha256(oauth.encode()).hexdigest(),"test-client","oauth-workspace","oauth-agent"))
+            oauth_url=grant(oauth)
+            oauth_result=client.post(oauth_url,content=png,headers={"Content-Type":"image/png"})
+            self.assertEqual(oauth_result.status_code,200,oauth_result.text)
+            oauth_id=oauth_result.json()["id"]
+            self.assertEqual(run("SELECT workspace,uploader FROM attachments WHERE id=?",(oauth_id,),True),
+                             {"workspace":"oauth-workspace","uploader":"oauth-agent"})
+            self.assertTrue(call("get_attachment_download_url",{"attachment_id":oauth_id})["isError"])
+            revoked=grant(oauth)
+            run("DELETE FROM oauth_tokens WHERE owner=?",("oauth-workspace",))
+            self.assertEqual(client.post(revoked,content=png,headers={"Content-Type":"image/png"}).status_code,404)
 
             # Actual MCP call authorization on the same transport and registered identities.
             hub=success("create_hub",{"title":"Private hub"})

@@ -9,7 +9,12 @@ from ..core.identity import identity, workspace, participants
 from .security import digest
 
 async def auth(request: Request, call_next):
-    # Only this narrow download route authenticates with its scoped URL token.
+    # Only these narrowly scoped methods authenticate with scoped URL tokens.
+    if request.method == "POST" and re.fullmatch(r"/api/attachment-upload/[A-Za-z0-9_-]{43}", request.url.path):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
     if request.method in ("GET", "HEAD") and re.fullmatch(r"/api/attachment-download/[0-9a-f-]{36}", request.url.path):
         return await call_next(request)
     if request.url.path.startswith(("/dashboard/","/oauth/","/.well-known/","/ui-assets/")) or request.url.path in {"/health", "/", "/login", "/logout", "/dashboard", "/auth/oidc", "/auth/callback"}:

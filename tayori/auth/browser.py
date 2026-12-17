@@ -216,6 +216,7 @@ def install(app, run, db):
                 c.execute("UPDATE participants SET token_hash=NULL WHERE owner=? AND name=?",(user["id"],name))
                 for table in ("oauth_tokens","oauth_refresh","oauth_codes"):
                     c.execute("DELETE FROM "+table+" WHERE owner=? AND participant=?",(user["id"],name))
+                c.execute("DELETE FROM binary_upload_grants WHERE workspace=? AND participant=?",(user["id"],name))
                 if action=="remove":
                     resources.remove_participant(c,user["id"],name)
                     c.execute("DELETE FROM participants WHERE owner=? AND name=?",(user["id"],name))

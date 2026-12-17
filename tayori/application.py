@@ -9,6 +9,7 @@ from .core.migrations import initialize_database
 from .auth import browser
 from .auth.middleware import auth
 from .attachments.routes import attachment_download, binary_upload, RedactAttachmentDownload
+from .attachments.upload_grants import redeem_binary_upload
 from .correspondence.routes import inbox
 from .mcp_api.server import mcp
 
@@ -29,6 +30,7 @@ app.add_api_route("/api/attachment-download/{attachment_id}", attachment_downloa
 app.get("/health")(health)
 app.get("/api/requests")(inbox)
 app.post("/api/attachments")(binary_upload)
+app.post("/api/attachment-upload/{token}")(redeem_binary_upload)
 init_browser = browser.install(app, run, db)
 app.mount("/ui-assets", StaticFiles(directory=Path(__file__).parent.parent/"ui-assets", check_dir=False), name="ui-assets")
 app.mount("/", mcp.streamable_http_app())

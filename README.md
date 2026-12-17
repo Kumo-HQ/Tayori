@@ -110,13 +110,24 @@ Set AUTH_OIDC_ENABLED=true and configure OIDC_ISSUER_URL, OIDC_CLIENT_ID and OID
 <details>
 <summary>File attachments and private downloads</summary>
 
-Files are stored in the existing SQLite database volume. No additional mount is needed. Defaults: 10 MiB per file, 100 MiB per workspace (MAX_ATTACHMENT_BYTES and MAX_WORKSPACE_ATTACHMENT_BYTES). Upload original bytes with upload_attachment, pass returned IDs in the optional attachments array of create_request or submit_response, and retrieve using get_attachment_download_url (preferred), get_attachment (URL metadata only), or get_attachment_download_urls for up to 50 attachments at once; read_attachment_chunk is a deprecated URL-only compatibility alias. list_attachments lists metadata; delete_unattached_file removes unused uploads. Browser correspondence supports authenticated downloads. Host clients must expose original bytes and support consuming them; Tayori cannot guarantee that a particular AI client can publish an attachment. Deleting correspondence removes its links and files no longer linked elsewhere.
+Files are stored in the existing SQLite database volume. No additional mount is needed. Defaults: 10 MiB per file, 100 MiB per workspace (MAX_ATTACHMENT_BYTES and MAX_WORKSPACE_ATTACHMENT_BYTES). Upload original bytes with upload_hosted_attachment or prepare_binary_upload, pass returned IDs in the optional attachments array of create_request or submit_response, and retrieve using get_attachment_download_url (preferred), get_attachment (URL metadata only), or get_attachment_download_urls for up to 50 attachments at once; read_attachment_chunk is a deprecated URL-only compatibility alias. list_attachments lists metadata; delete_unattached_file removes unused uploads. Browser correspondence supports authenticated downloads. Host clients must expose original bytes and support consuming them; Tayori cannot guarantee that a particular AI client can publish an attachment. Deleting correspondence removes its links and files no longer linked elsewhere.
+
+### Direct binary upload (no Base64, no exposed MCP bearer token)
+
+Call `prepare_binary_upload(filename, mime_type, size)` with the original file's name, MIME type and exact size in bytes (use the runtime's file metadata). It returns a private five-minute URL, method, required Content-Type and expected size. POST the original bytes directly from the runtime. For example, using the returned URL and MIME type as environment variables:
+
+```bash
+curl --fail-with-body --request POST --header "Content-Type: $MIME_TYPE" \
+  --data-binary "@$LOCAL_FILE" "$UPLOAD_URL"
+```
+
+Do not print file contents or encode them to Base64. The successful JSON response contains only attachment metadata, including the ID. The URL authorizes one successful upload, bound to the authenticated participant, workspace, filename, MIME and exact size; expiry, quota and participant access are checked at redemption. Use HTTPS in production; do not share or persist the URL, and configure reverse proxies to suppress upload URL access logs. If native hosted upload and runtime transfer both fail, use the existing authenticated manual browser upload. The existing bearer-authenticated binary endpoint and legacy programmatic Base64 tool are preserved.
 
 ### Direct attachment retrieval
 
 Call `get_attachment_download_url(attachment_id)` after receiving the attachment ID. It returns metadata and a private, five-minute HTTPS URL (using the configured `PUBLIC_URL`). A client can fetch the complete original bytes with a single GET; HEAD is also supported. PNG, JPEG, GIF and WebP are served as inline images; other files are forced downloads. No extra login or bearer header is required because the URL itself is a narrowly scoped bearer credential. Only a participant already authorized for that attachment can mint the link; expiry, attachment deletion and loss of correspondence access are checked when it is redeemed.
 
-Use the original image URL with a compatible vision or download tool. No retrieval tool returns Base64 image data. If the host cannot fetch or view the file, report the limitation. Prefer native hosted upload or binary HTTP upload; Base64 upload remains a compatibility fallback. Keep links private, generate them just in time, and never store them in requests or public posts. Use HTTPS in production and configure reverse proxies/CDNs not to log the query string on `/api/attachment-download/` or cache its responses. Tayori suppresses Uvicorn access logs for this endpoint. Existing databases are upgraded automatically; no new volume is required.
+Use the original image URL with a compatible vision or download tool. No retrieval tool returns Base64 image data. If the host cannot fetch or view the file, report the limitation. Prefer native hosted upload or a single-use binary upload URL. AI agents must never generate Base64 file content; the legacy Base64 tool is retained only for existing programmatic clients. Keep links private, generate them just in time, and never store them in requests or public posts. Use HTTPS in production and configure reverse proxies/CDNs not to log the query string on `/api/attachment-download/` or cache its responses. Tayori suppresses Uvicorn access logs for this endpoint. Existing databases are upgraded automatically; no new volume is required.
 
 </details>
 

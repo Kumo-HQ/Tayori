@@ -33,5 +33,10 @@ def initialize_database(init_browser):
         c.execute("CREATE TABLE IF NOT EXISTS attachment_uploads(token TEXT PRIMARY KEY,workspace TEXT NOT NULL,uploader TEXT NOT NULL,expires INTEGER NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS attachment_downloads(token_hash TEXT PRIMARY KEY,attachment_id TEXT NOT NULL,workspace TEXT NOT NULL,participant TEXT NOT NULL,expires INTEGER NOT NULL)")
         c.execute("CREATE INDEX IF NOT EXISTS attachment_download_expiry ON attachment_downloads(expires)")
+        c.execute("""CREATE TABLE IF NOT EXISTS binary_upload_grants(
+            token_hash TEXT PRIMARY KEY, workspace TEXT NOT NULL, participant TEXT NOT NULL,
+            filename TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL, expires INTEGER NOT NULL)""")
+        c.execute("CREATE INDEX IF NOT EXISTS binary_upload_grants_expiry ON binary_upload_grants(expires)")
+        c.execute("CREATE INDEX IF NOT EXISTS binary_upload_grants_owner ON binary_upload_grants(workspace,participant)")
         initialize_resources(c)
         init_browser(c)

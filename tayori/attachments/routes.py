@@ -15,7 +15,7 @@ from .storage import attachment_access, store_attachment
 # Reverse proxies should likewise omit the query string for this endpoint.
 class RedactAttachmentDownload(logging.Filter):
     def filter(self, record):
-        return "/api/attachment-download/" not in record.getMessage()
+        return not any(path in record.getMessage() for path in ("/api/attachment-download/", "/api/attachment-upload/"))
 
 
 def attachment_download(attachment_id: str, token: str = ""):

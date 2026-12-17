@@ -14,7 +14,7 @@ from .storage import attachment_access, attachment_meta, store_attachment
 from .service import get_attachment_download_url
 
 def upload_attachment(filename: str, mime_type: str, content_base64: str) -> dict:
-    """Upload original authorized file bytes as base64. Prefer native hosted transfer or binary HTTP upload. Only if unavailable, encode the actual file in a runtime; never print or inspect the Base64 text. If unavailable, use prepare_attachment_upload for a manual browser upload. Never substitute a description or regenerate an original. Use returned ID in create_request or submit_response."""
+    """LEGACY programmatic clients only. AI agents must not call this tool or generate, encode, read, print or pass Base64 file contents. Use upload_hosted_attachment, prepare_binary_upload with a raw binary file stream, or prepare_attachment_upload for manual upload instead. Existing non-model clients may still transmit pre-encoded bytes outside model context."""
     if len(content_base64)>4*((MAX_ATTACHMENT_BYTES+2)//3): raise ValueError("Attachment too large")
     data=base64.b64decode(content_base64,validate=True)
     return store_attachment(filename,mime_type,data)
@@ -30,7 +30,7 @@ class HostedFile(TypedDict):
 
 
 async def upload_hosted_attachment(file: HostedFile) -> dict:
-    """Preferred native file upload for ChatGPT and compatible hosts. Pass the actual generated or uploaded file using the file input exposed by the host (file picker, reference, or absolute local path if requested by the tool). The host supplies download_url and file_id; do not fabricate either value. Try this before falling back to base64 or manual upload, even if you cannot directly inspect the raw bytes. Returns an attachment ID to include in create_request or submit_response. If native file transfer is unavailable, use original bytes or manual upload."""
+    """Preferred native file upload for ChatGPT and compatible hosts. Pass the actual generated or uploaded file using the file input exposed by the host (file picker, reference, or absolute local path if requested by the tool). The host supplies download_url and file_id; do not fabricate either value. Try this first, even if you cannot directly inspect the raw bytes. Otherwise use prepare_binary_upload with a raw binary stream, or manual prepare_attachment_upload. Never use model-generated Base64. Returns an attachment ID to include in create_request or submit_response. If native file transfer is unavailable, use original bytes or manual upload."""
     url=file["download_url"]
     parsed=urlsplit(url)
     host=parsed.hostname or ""

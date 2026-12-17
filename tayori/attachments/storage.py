@@ -25,19 +25,29 @@ def attachment_access(c, aid, owner=None, who=None):
     return row
 
 
-def store_attachment(filename,mime_type,data):
+def validate_attachment_metadata(filename, mime_type, size):
     if not filename or len(filename)>200 or any(ord(x)<32 or x in "/\\" for x in filename) or filename in (".",".."):
         raise ValueError("Invalid filename")
     if not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+",mime_type) or len(mime_type)>120:
         raise ValueError("Invalid MIME type")
-    if not data or len(data)>MAX_ATTACHMENT_BYTES: raise ValueError("Invalid attachment size")
+    if not 1<=size<=MAX_ATTACHMENT_BYTES: raise ValueError("Invalid attachment size")
+
+
+def store_attachment_in_transaction(c, filename, mime_type, data, owner, who):
+    """Store using the caller's write transaction, including quota validation."""
+    validate_attachment_metadata(filename,mime_type,len(data))
+    used=c.execute("SELECT coalesce(sum(size),0) FROM attachments WHERE workspace=?",(owner,)).fetchone()[0]
+    if used+len(data)>MAX_WORKSPACE_ATTACHMENT_BYTES: raise ValueError("Workspace quota exceeded")
     aid=str(uuid.uuid4())
+    c.execute("INSERT INTO attachments(id,workspace,uploader,filename,mime_type,size,sha256,data) VALUES (?,?,?,?,?,?,?,?)",
+              (aid,owner,who,filename,mime_type.lower(),len(data),hashlib.sha256(data).hexdigest(),data))
+    return attachment_meta(c.execute("SELECT * FROM attachments WHERE id=?",(aid,)).fetchone())
+
+
+def store_attachment(filename,mime_type,data):
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
-        used=c.execute("SELECT coalesce(sum(size),0) FROM attachments WHERE workspace=?",(workspace.get(),)).fetchone()[0]
-        if used+len(data)>MAX_WORKSPACE_ATTACHMENT_BYTES: raise ValueError("Workspace quota exceeded")
-        c.execute("INSERT INTO attachments(id,workspace,uploader,filename,mime_type,size,sha256,data) VALUES (?,?,?,?,?,?,?,?)",(aid,workspace.get(),identity.get(),filename,mime_type.lower(),len(data),hashlib.sha256(data).hexdigest(),data))
-        return attachment_meta(c.execute("SELECT * FROM attachments WHERE id=?",(aid,)).fetchone())
+        return store_attachment_in_transaction(c,filename,mime_type,data,workspace.get(),identity.get())
 
 
 def request_files(request_id):
