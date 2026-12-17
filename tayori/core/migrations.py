@@ -7,6 +7,7 @@ from ..resources.schema import initialize as initialize_resources
 def initialize_database(init_browser):
     with closing(db()) as c, c:
         c.execute("PRAGMA journal_mode=WAL")
+        c.execute("BEGIN IMMEDIATE")  # Preserve grants atomically across schema upgrades.
         c.execute("""CREATE TABLE IF NOT EXISTS requests(
         id text PRIMARY KEY, creator text NOT NULL, assignee text NOT NULL,
         title text NOT NULL, instructions text NOT NULL, refs text NOT NULL,
