@@ -189,9 +189,15 @@ class LiveBrowser(unittest.TestCase):
                             screen.locator("#artifacts .resource-card").first.get_by_text("Manage access",exact=True).click()
                             expect(screen.locator("#artifacts .resource-card").first.get_by_label("Permission for Editor assistant")).to_be_visible()
                             expect(screen.locator("#artifacts .resource-card").first.get_by_role("button",name="Delete artifact")).to_be_visible()
-                            screen.once("dialog",lambda dialog:dialog.dismiss())
+                            dismissed=[]
+                            def cancel_delete(dialog):
+                                dismissed.append(dialog.message)
+                                dialog.dismiss()
+                            screen.once("dialog",cancel_delete)
                             screen.locator("#artifacts .resource-card").first.get_by_role("button",name="Delete artifact").click()
                             expect(screen.locator("#artifacts")).to_be_visible()
+                            self.assertEqual(len(dismissed),1)
+                            self.assertIn("Permanently delete this artifact",dismissed[0])
                             screen.locator("#artifacts .resource-card").first.get_by_role("link",name="Activity history").click()
                             expect(screen.locator("body")).to_have_class("workspace")
                             expect(screen.locator("nav [data-view=artifacts]")).to_have_attribute("aria-current","true")

@@ -100,7 +100,7 @@ def delete_control(r):
             "channel":"Data, schema and history will be deleted. Related artifact bindings will be removed.",
             "artifact":"Dashboard, revisions and access will be deleted. Source channels and original images are kept."}[kind]
     return f"""<div class='participant-security'><div><strong>Delete {label}</strong><small>{detail}</small></div>
-    <form method='post' action='/dashboard/resources/delete' onsubmit="return confirm('Permanently delete this {label}? {detail} This cannot be undone.')">
+    <form method='post' action='/dashboard/resources/delete' onsubmit="return window.confirm('Permanently delete this {label}? {detail} This cannot be undone.')">
     <input type='hidden' name='resource_id' value='{e(r["id"])}'><input type='hidden' name='confirm' value='yes'>
     <button type='submit' class='danger-outline'>{TRASH} Delete {label}</button></form></div>"""
 
