@@ -364,6 +364,40 @@ def update_artifact(artifact_id: str, html: str, expected_version: int) -> dict:
         scope,actor=principal(c)
         return write_version(c,require(c,scope,artifact_id,actor,3,"artifact"),actor,raw,expected_version)
 
+def _delete_resource(c,r,actor,admin=False):
+    """Delete only the selected resource. A hub is a grouping, not a data owner."""
+    rid=r["id"]
+    detached=0
+    if r["kind"]=="hub":
+        children=c.execute("SELECT * FROM shared_resources WHERE workspace=? AND hub_id=? AND kind='channel'",(r["workspace"],rid)).fetchall()
+        for child in children:
+            c.execute("UPDATE shared_resources SET hub_id=NULL WHERE id=?",(child["id"],))
+            audit(c,child,actor,"hub_detached",{},admin)
+        detached=len(children)
+    # These legacy tables have no cascading foreign keys. Clean them atomically.
+    # Original attachments, other resources, and their ACLs are deliberately retained.
+    c.execute("DELETE FROM artifact_bindings WHERE artifact_id=? OR channel_id=?",(rid,rid))
+    c.execute("DELETE FROM artifact_images WHERE artifact_id=?",(rid,))
+    for table in ("shared_grants","shared_activity","shared_versions","shared_records","channel_schema_versions","shared_operations"):
+        c.execute(f"DELETE FROM {table} WHERE resource_id=?",(rid,))
+    c.execute("DELETE FROM shared_resources WHERE workspace=? AND id=?",(r["workspace"],rid))
+    return {"id":rid,"kind":r["kind"],"deleted":True,"detached_channels":detached}
+
+
+def delete_resource(resource_id: str, confirm: bool) -> dict:
+    """Permanently delete a hub, channel or artifact you own, including its permissions and history. Only call when the user explicitly requests deletion and confirms it. Deleting a hub detaches its channels without deleting their data. Original image attachments and other artifacts/channels are preserved. Editors and assigners cannot delete."""
+    if not confirm: raise ValueError("Explicit deletion confirmation required")
+    with transaction(True) as c:
+        scope,actor=principal(c)
+        return _delete_resource(c,require(c,scope,resource_id,actor,4),actor)
+
+
+def admin_delete(scope,rid):
+    """The authenticated workspace user can remove resources in their own workspace."""
+    with transaction(True) as c:
+        return _delete_resource(c,resource(c,scope,rid),scope,True)
+
+
 def admin_resources(scope):
     with transaction() as c:
         return [{"resource":dict(r),"permissions":permissions(c,r)} |

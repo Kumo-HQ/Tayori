@@ -15,6 +15,45 @@ VIEWER_JS = r"""
  const frame=document.getElementById('artifact-frame'), status=document.getElementById('artifact-status');
  const revision=document.getElementById('artifact-revision');
  const url=frame.dataset.stateUrl;
+ const presentation=document.getElementById('artifact-presentation');
+ const fullscreen=document.getElementById('artifact-fullscreen');
+ const fullscreenLabel=document.getElementById('artifact-fullscreen-label');
+ let nativeFullscreen=false, entering=false;
+ function expanded(on){
+   presentation.classList.toggle('is-expanded',on);
+   document.body.classList.toggle('artifact-expanded',on);
+   for(const element of document.querySelectorAll('.sidebar,#artifacts > :not(#artifact-presentation):not(script)')) element.inert=on;
+   fullscreen.setAttribute('aria-pressed',String(on));
+   fullscreenLabel.textContent=on?'Exit fullscreen':'Fullscreen';
+   fullscreen.querySelector('path').setAttribute('d',on?'M3 8h3a2 2 0 0 0 2-2V3m13 5h-3a2 2 0 0 1-2-2V3M8 21v-3a2 2 0 0 0-2-2H3m13 5v-3a2 2 0 0 1 2-2h3':'M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3');
+ }
+ async function toggleFullscreen(){
+   if(entering)return;
+   if(presentation.classList.contains('is-expanded')){
+     if(document.fullscreenElement===presentation){
+       try{await document.exitFullscreen()}catch{}
+     }
+     nativeFullscreen=false;expanded(false);fullscreen.focus();return;
+   }
+   entering=true;expanded(true);
+   try {
+     if(presentation.requestFullscreen){
+       await presentation.requestFullscreen();
+       nativeFullscreen=document.fullscreenElement===presentation;
+     }
+   }catch{/* In-page fullscreen works on browsers that disallow the native API. */}
+   finally{entering=false;fullscreen.focus();}
+ }
+ fullscreen.addEventListener('click',toggleFullscreen);
+ document.addEventListener('fullscreenchange',()=>{
+   if(document.fullscreenElement===presentation){nativeFullscreen=true;expanded(true);}
+   else if(nativeFullscreen){nativeFullscreen=false;expanded(false);fullscreen.focus();}
+ });
+ document.addEventListener('keydown',event=>{
+   if(event.key==='Escape' && presentation.classList.contains('is-expanded') && !document.fullscreenElement){
+     event.preventDefault();expanded(false);fullscreen.focus();
+   }
+ });
  let version=-1, etag='', latest={}, assets=Object.create(null), loaded=false, stopped=false, timer, active=false, liveLabel='Live';
  const send=()=>{if(loaded && frame.contentWindow) frame.contentWindow.postMessage({
    type:'tayori:artifact-data',bindings:latest,images:assets,theme:document.documentElement.dataset.theme
@@ -28,7 +67,7 @@ VIEWER_JS = r"""
    if(document.hidden){active=false;schedule();return;}
    try{
      const res=await fetch(url+'?known_version='+version,{credentials:'same-origin',cache:'no-store',headers:etag?{'If-None-Match':etag}:{},signal:AbortSignal.timeout(10000)});
-     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};assets=Object.create(null);stopped=true;status.textContent='Access unavailable. Sign in again to continue.';return;}
+     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};assets=Object.create(null);stopped=true;status.textContent='Artifact unavailable or access revoked.';return;}
      if(res.status===304){status.textContent=liveLabel;return;}
      if(!res.ok)throw Error('Refresh failed');
      const state=await res.json();
@@ -92,10 +131,13 @@ def viewer_markup(a, items, sources=()):
     picker=f"""<form class='schema-picker' method='get' action='/dashboard/artifact/{rid}/bind'>
       <label>Schema channel<select name='channel_id' required>{options}</select></label>
       <div class='profile-actions'><button type='submit' class='secondary'>Choose fields</button></div></form>""" if sources else ""
-    return f"""<section class='view' id='artifacts'><div class='artifact-toolbar'><div><a href='/dashboard/artifacts'>← Artifacts</a><h1>{e(a['title'])}</h1></div>
-    <div class='artifact-indicators'><small id='artifact-revision'>Loading revision</small><span class='credential-state'><i class='valid'></i><span id='artifact-status' role='status'>Connecting…</span></span></div></div>
-    <div class='artifact-surface'><iframe id='artifact-frame' title='Dashboard: {e(a['title'])}' sandbox='allow-scripts' referrerpolicy='no-referrer' data-state-url='/dashboard/artifact/{rid}/state'></iframe></div>
-    <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}{picker}</details></section><script>{VIEWER_JS}</script>"""
+    from ..web.resources import delete_control
+    return f"""<section class='view' id='artifacts'><div id='artifact-presentation'><div class='artifact-toolbar'><div><a class='artifact-back' href='/dashboard/artifacts'>← Artifacts</a><h1>{e(a['title'])}</h1></div>
+    <div class='artifact-indicators'><small id='artifact-revision'>Loading revision</small><span class='credential-state'><i class='valid'></i><span id='artifact-status' role='status'>Connecting…</span></span>
+    <button class='secondary' type='button' id='artifact-fullscreen' aria-pressed='false'>
+    <svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3'/></svg><span id='artifact-fullscreen-label'>Fullscreen</span></button></div></div>
+    <div class='artifact-surface'><iframe id='artifact-frame' title='Dashboard: {e(a['title'])}' sandbox='allow-scripts' referrerpolicy='no-referrer' data-state-url='/dashboard/artifact/{rid}/state'></iframe></div></div>
+    <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}{picker}</details>{delete_control(a)}</section><script>{VIEWER_JS}</script>"""
 
 def binding_picker(a,source,items):
     e=lambda x:html.escape(str(x),quote=True)

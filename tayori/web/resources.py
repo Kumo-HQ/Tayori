@@ -90,6 +90,21 @@ def create_form(kind, entries, directory):
 def role_help():
     return "<details class='resource-role-help'><summary>Permission guide</summary><p><strong>Viewer</strong> reads · <strong>Contributor</strong> publishes data · <strong>Editor</strong> also edits artifacts · <strong>Assigner</strong> also manages lower roles, not owners, other assigners, or user-managed grants.</p></details>"
 
+TRASH = """<svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v6m4-6v6'/></svg>"""
+
+
+def delete_control(r):
+    kind=r["kind"]
+    label={"hub":"hub","channel":"channel","artifact":"artifact"}[kind]
+    detail={"hub":"Channels will become standalone. Their data and permissions are kept.",
+            "channel":"Data, schema and history will be deleted. Related artifact bindings will be removed.",
+            "artifact":"Dashboard, revisions and access will be deleted. Source channels and original images are kept."}[kind]
+    return f"""<div class='participant-security'><div><strong>Delete {label}</strong><small>{detail}</small></div>
+    <form method='post' action='/dashboard/resources/delete' onsubmit="return confirm('Permanently delete this {label}? {detail} This cannot be undone.')">
+    <input type='hidden' name='resource_id' value='{e(r["id"])}'><input type='hidden' name='confirm' value='yes'>
+    <button type='submit' class='danger-outline'>{TRASH} Delete {label}</button></form></div>"""
+
+
 def section(kind, entries, participants):
     rows=[]
     directory={r["name"]:r for r in participants}
@@ -124,7 +139,7 @@ def section(kind, entries, participants):
         {schema_box}<h2>Agent access</h2>{controls}{role_help()}
         <details class='resource-ownership'><summary>Ownership</summary><p class='muted'>Current owner: {e(person_label(owner,directory))}</p>{ownership}</details>
         <details class='resource-technical'><summary>Resource details</summary><small>Resource ID <code>{rid}</code></small></details>
-        </div></details>""")
+        {delete_control(r)}</div></details>""")
     title="Artifacts" if kind=="artifacts" else "Data Hub"
     empty="No artifacts yet." if kind=="artifacts" else "No hubs or channels yet."
     forms="".join(create_form(k,entries,directory) for k in (("artifact",) if kind=="artifacts" else ("hub","channel")))
@@ -156,6 +171,7 @@ def event_description(event,directory):
         "binding_unlocked":("Unlocked data binding",str(d.get("alias",""))),
         "image_linked":("Linked image",""),
         "image_unlinked":("Unlinked image",""),
+        "hub_detached":("Detached from deleted hub",""),
     }
     title,detail=descriptions.get(action,(action.replace("_"," ").capitalize(),""))
     return title,actor,detail

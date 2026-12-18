@@ -149,7 +149,7 @@ class NativeAttachment(unittest.TestCase):
                 "list_activity", "get_channel", "get_channel_schema", "set_channel_schema", "publish_channel", "publish_channel_records",
                 "list_channel_records", "get_artifact", "update_artifact",
                 "bind_artifact_channel", "list_artifact_bindings", "approve_artifact_binding", "revoke_artifact_binding", "get_artifact_data",
-                "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload", "import_external_file",
+                "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload", "import_external_file", "delete_resource",
             ])
 
             self.assertNotIn("schema",tools["create_channel"]["inputSchema"]["required"])
@@ -159,6 +159,14 @@ class NativeAttachment(unittest.TestCase):
                 result=rpc("tools/call",{"name":name,"arguments":arguments})
                 self.assertFalse(result.get("isError",False),result)
                 return json.loads(result["content"][0]["text"])
+            self.assertEqual(set(tools["delete_resource"]["inputSchema"]["required"]),{"resource_id","confirm"})
+            disposable=call("create_artifact",{"title":"Disposable wire dashboard"})["id"]
+            call("grant_access",{"resource_id":disposable,"participant":"native-reader","role":"assigner"})
+            denied=rpc("tools/call",{"name":"delete_resource","arguments":{"resource_id":disposable,"confirm":True}},token+"-reader")
+            self.assertTrue(denied.get("isError"))
+            unconfirmed=rpc("tools/call",{"name":"delete_resource","arguments":{"resource_id":disposable,"confirm":False}})
+            self.assertTrue(unconfirmed.get("isError"))
+            self.assertTrue(call("delete_resource",{"resource_id":disposable,"confirm":True})["deleted"])
             channel=call("create_channel",{"title":"Wire schema","schema":contract})
             self.assertEqual(channel["schema_version"],1)
             self.assertEqual(call("get_channel_schema",{"channel_id":channel["id"]})["bindable_fields"],{"cpu":["number"]})
@@ -556,7 +564,21 @@ class ResourceBrowser(unittest.TestCase):
             url="/dashboard/artifact/"+rid
             self.assertIn("sandbox='allow-scripts'",client.get(url).text)
             self.assertEqual(client.get(url+"/state").status_code,200)
+            delete_url="/dashboard/resources/delete"
+            payload={"resource_id":artifact["id"],"confirm":"yes"}
+            self.assertIn("Delete artifact",client.get("/dashboard/artifact/"+artifact["id"]).text)
+            self.assertEqual(client.post(delete_url,data=payload,headers={"Origin":"https://other.example"}).status_code,403)
+            self.assertEqual(client.post(delete_url,data={"resource_id":artifact["id"]},headers=origin).status_code,400)
+            self.assertEqual(client.post(delete_url,data={"resource_id":"foreign-hub","confirm":"yes"},headers=origin).status_code,404)
+            response=client.post(delete_url,data=payload,headers=origin,follow_redirects=False)
+            self.assertEqual(response.status_code,303)
+            self.assertEqual(response.headers["location"],"/dashboard/artifacts")
+            self.assertEqual(client.get("/dashboard/artifact/"+artifact["id"]+"/state").status_code,404)
+            self.assertEqual(client.get("/dashboard/artifact/"+artifact["id"]).status_code,404)
+            self.assertEqual(client.post(delete_url,data={"resource_id":hub["id"],"confirm":"yes"},headers=origin,follow_redirects=False).headers["location"],"/dashboard/data-hub")
+            self.assertIsNone(run("SELECT hub_id FROM shared_resources WHERE id=?",(channel["id"],),True)["hub_id"])
             client.cookies.clear()
+            self.assertEqual(client.post(delete_url,data=payload,headers=origin).status_code,401)
             self.assertEqual(client.post(create_url,data=hub_form,headers=origin).status_code,401)
             self.assertEqual(client.get(url+"/state").status_code,401)
 

@@ -170,6 +170,18 @@ def install(app, run, db):
         row=run("SELECT kind FROM shared_resources WHERE workspace=? AND id=?",(user["id"],result["resource_id"]),True)
         return RedirectResponse("/dashboard/artifacts" if row["kind"]=="artifact" else "/dashboard/data-hub",303)
 
+    @app.post("/dashboard/resources/delete")
+    async def delete_resource(request:Request):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        form=parse_qs((await request.body()).decode())
+        if form.get("confirm",[""])[0]!="yes": raise HTTPException(400,"Explicit deletion confirmation required")
+        try:
+            result=resources.admin_delete(user["id"],form.get("resource_id",[""])[0])
+        except ValueError as exc: raise HTTPException(404,"Resource not found or not accessible") from exc
+        return RedirectResponse("/dashboard/artifacts" if result["kind"]=="artifact" else "/dashboard/data-hub",303)
+
     @app.get("/dashboard/resource-activity/{rid}")
     def resource_activity(request:Request,rid:str):
         user=current(request)

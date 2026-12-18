@@ -23,6 +23,62 @@ class SharedResources(unittest.TestCase):
         self.addCleanup(workspace.reset,workspace.set("alice"))
         self.addCleanup(identity.reset,identity.set("creator"))
 
+    def test_owner_delete_and_hub_detach(self):
+        from tayori.artifacts import bindings, images, web
+        from tayori.attachments.storage import store_attachment
+        hub=s.create_hub("Disposable hub")["id"]
+        channel=s.create_channel("Metrics",hub_id=hub,schema={"type":"object","properties":{"cpu":{"type":"number"}}})["id"]
+        s.publish_channel(channel,{"cpu":42},0)
+        artifact=s.create_artifact("Dashboard")["id"]
+        s.update_artifact(artifact,"<h1>Test</h1>",0)
+        bindings.bind_artifact_channel(artifact,"metrics",channel,{"cpu":"cpu"})
+        image=store_attachment("test.png","image/png",b"fixture")["id"]
+        images.link_artifact_image(artifact,image)
+        for rid in (hub,artifact,channel):
+            s.grant_access(rid,"reader","assigner")
+            s.grant_access(rid,"writer","editor")
+            for actor in ("reader","writer"):
+                identity.set(actor)
+                with self.assertRaises(ValueError): s.delete_resource(rid,True)
+            identity.set("creator")
+        with self.assertRaises(ValueError): s.delete_resource(artifact,False)
+        workspace.set("bob")
+        with self.assertRaises(ValueError): s.delete_resource(artifact,True)
+        with self.assertRaises(ValueError): s.admin_delete("bob",artifact)
+        workspace.set("alice")
+        identity.set("writer")
+        child=s.create_channel("Other owner",hub_id=hub)["id"]
+        s.publish_channel(child,{"other":1},0)
+        identity.set("creator")
+        self.assertEqual(s.delete_resource(hub,True)["detached_channels"],2)
+        self.assertIsNone(s.get_channel(channel)["hub_id"])
+        self.assertEqual(s.get_channel(channel)["revision"]["value"],{"cpu":42})
+        self.assertEqual(s.list_permissions(channel)["grants"][0]["role"],"assigner")
+        identity.set("writer")
+        self.assertIsNone(s.get_channel(child)["hub_id"])
+        self.assertEqual(s.get_channel(child)["revision"]["value"],{"other":1})
+        identity.set("creator")
+        self.assertEqual(web.state("alice",artifact,-1)[0]["bindings"]["metrics"]["data"],{"cpu":42})
+        self.assertTrue(s.delete_resource(artifact,True)["deleted"])
+        with self.assertRaises(ValueError): web.state("alice",artifact,-1)
+        with self.assertRaises(ValueError): s.get_artifact(artifact)
+        self.assertEqual(s.get_channel(channel)["revision"]["value"],{"cpu":42})
+        with s.transaction() as c:
+            for table,col in (("shared_grants","resource_id"),("shared_activity","resource_id"),("shared_versions","resource_id"),("artifact_images","artifact_id"),("artifact_bindings","artifact_id")):
+                self.assertEqual(c.execute(f"SELECT count(*) FROM {table} WHERE {col}=?",(artifact,)).fetchone()[0],0)
+            self.assertIsNotNone(c.execute("SELECT 1 FROM attachments WHERE id=?",(image,)).fetchone())
+        second=s.create_artifact("Other dashboard")["id"]
+        bindings.bind_artifact_channel(second,"metrics",channel,{"cpu":"cpu"})
+        self.assertTrue(s.admin_delete("alice",channel)["deleted"])
+        self.assertEqual(web.state("alice",second,-1)[0]["bindings"],{})
+        self.assertEqual(s.list_permissions(second)["owner"],"creator")
+        collection=s.create_channel("Events","collection",schema={"type":"object"})["id"]
+        s.publish_channel_records(collection,{"a":{"label":"event"}},"one")
+        s.delete_resource(collection,True)
+        with s.transaction() as c:
+            for table in ("shared_records","shared_operations","channel_schema_versions"):
+                self.assertEqual(c.execute(f"SELECT count(*) FROM {table} WHERE resource_id=?",(collection,)).fetchone()[0],0)
+
     def test_optional_channel_schema(self):
         schema={"type":"object","properties":{"cpu":{"type":"number","minimum":0,"maximum":100},"meta":{"type":"object","properties":{"online":{"type":"boolean"}}}},"required":["cpu"],"additionalProperties":False}
         channel=s.create_channel("Schema metrics",schema=schema)
