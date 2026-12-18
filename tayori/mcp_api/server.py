@@ -5,7 +5,7 @@ from ..auth.participants import get_identity, list_participants
 from ..attachments.storage import delete_unattached_file
 from ..attachments.service import get_attachment_download_url, get_attachment_download_urls, prepare_attachment_upload
 from ..attachments.upload_grants import prepare_binary_upload
-from ..attachments.tools import upload_attachment, upload_hosted_attachment, get_attachment, read_attachment_chunk
+from ..attachments.tools import upload_attachment, upload_hosted_attachment, get_attachment, read_attachment_chunk, import_external_file
 from ..correspondence.service import (
     create_request, create_multi_request, get_dispatch, list_requests,
     get_request, accept_request, submit_response, acknowledge_response, list_attachments,
@@ -51,7 +51,7 @@ for tool in (
 for tool in (bindings.bind_artifact_channel, bindings.list_artifact_bindings, bindings.approve_artifact_binding, bindings.revoke_artifact_binding, bindings.get_artifact_data):
     mcp.tool()(tool)
 
-for tool in (get_attachment_download_urls, images.link_artifact_image, images.list_artifact_images, images.unlink_artifact_image, prepare_binary_upload):
+for tool in (get_attachment_download_urls, images.link_artifact_image, images.list_artifact_images, images.unlink_artifact_image, prepare_binary_upload, import_external_file):
     mcp.tool()(tool)
 
 # FastMCP 1.12.4 does not expose descriptor metadata in its decorator.

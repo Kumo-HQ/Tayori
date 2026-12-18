@@ -112,16 +112,29 @@ Set AUTH_OIDC_ENABLED=true and configure OIDC_ISSUER_URL, OIDC_CLIENT_ID and OID
 
 Files are stored in the existing SQLite database volume. No additional mount is needed. Defaults: 10 MiB per file, 100 MiB per workspace (MAX_ATTACHMENT_BYTES and MAX_WORKSPACE_ATTACHMENT_BYTES). Upload original bytes with upload_hosted_attachment or prepare_binary_upload, pass returned IDs in the optional attachments array of create_request or submit_response, and retrieve using get_attachment_download_url (preferred), get_attachment (URL metadata only), or get_attachment_download_urls for up to 50 attachments at once; read_attachment_chunk is a deprecated URL-only compatibility alias. list_attachments lists metadata; delete_unattached_file removes unused uploads. Browser correspondence supports authenticated downloads. Host clients must expose original bytes and support consuming them; Tayori cannot guarantee that a particular AI client can publish an attachment. Deleting correspondence removes its links and files no longer linked elsewhere.
 
-### Native hosted file upload diagnostics
+### External file retrieval policy and diagnostics
 
-`HOSTED_FILE_DOMAINS` is forwarded by the sample Compose file. Its default is `oaiusercontent.com,openai.com`. Use a comma-separated list of exact trusted DNS names; subdomains match only at a label boundary. A deliberately empty value denies all native hosted downloads. Set it in your Compose service environment (or the project's `.env` using the supplied Compose file) and recreate the container. Do not use a wildcard or add an unverified domain. HTTPS on port 443 is required and redirects are never followed.
+Tayori defaults to `HOSTED_FILE_POLICY=public`: authenticated participants can download original files from any public HTTPS hostname without adding provider domains. Native `upload_hosted_attachment` accepts host-issued file references; `import_external_file(url, filename, mime_type?)` imports an externally hosted file under the same policy. Both return private attachment IDs. Only the artifact owner can explicitly link an authorized image for all artifact viewers; arbitrary JavaScript and direct browser requests remain blocked.
+
+| Instance policy | Allowed destinations |
+|---|---|
+| `public` (default) | Public HTTPS addresses, no provider allowlist |
+| `strict` | Public HTTPS addresses matching `HOSTED_FILE_DOMAINS`; no redirects |
+| `trusted` | Public HTTPS plus exact hosts in `HOSTED_FILE_PRIVATE_DOMAINS` that resolve within administrator-approved `HOSTED_FILE_PRIVATE_CIDRS` (RFC1918 or IPv6 ULA) |
 
 ```yaml
 environment:
-  HOSTED_FILE_DOMAINS: "oaiusercontent.com,openai.com"
+  HOSTED_FILE_POLICY: public
+  HOSTED_FILE_DOMAINS: "oaiusercontent.com,openai.com" # strict only
+  HOSTED_FILE_PRIVATE_DOMAINS: "" # trusted only, exact hostnames
+  HOSTED_FILE_PRIVATE_CIDRS: "" # trusted only, explicit private network CIDRs
 ```
 
-Native upload errors now include a diagnostic code and, where valid, the hostname only (never the full signed URL, query string, path or credentials). Domain rejection includes the effective allowlist; other codes distinguish malformed URLs, DNS failures, connection/TLS failures, timeouts, blocked redirects, HTTP errors, and potentially expired or inaccessible references. HTTP 401/403/404/410 does not prove a reference expired. A DNS error here is on the Tayori server's outbound connection; a DNS error during a direct binary POST can instead originate in the agent's execution environment. Verify the actual rejected hostname before updating the allowlist.
+The policy is instance-wide and displayed in Settings; only the deployment administrator can change it. Private access applies to authenticated participants on the instance, so only enable it on a trusted single-user deployment or otherwise isolate services by deployment. Existing custom `HOSTED_FILE_DOMAINS` settings are used only in strict mode; explicitly set `HOSTED_FILE_POLICY=strict` if you want the previous allowlist behavior. An empty strict allowlist denies all downloads. Recreate the container after changing policy configuration.
+
+Every connection resolves DNS once, rejects mixed public/private or unauthorized DNS answers, and dials only a validated numeric address while retaining normal TLS certificate checks and SNI/Host. The connected peer is verified. Loopback, link-local, multicast, reserved and common metadata/platform addresses are blocked even in trusted mode. Public and trusted modes follow at most three HTTPS redirects, checking every destination independently with no forwarded cookies, credentials or referrer. HTTPS port 443, total transfer timeout, size limits and workspace quotas remain enforced. These checks are defense in depth; use host-level outbound network isolation for deployments with stronger security or multi-tenant requirements.
+
+Diagnostics include sanitized hostnames and codes for domain/address rejection, invalid policy/URL, DNS, timeouts, TLS, connection, redirects, and HTTP failures. HTTP 401/403/404/410 can indicate an inaccessible or expired file reference, but does not prove expiry. No signed URL or path is returned in diagnostics or HTTPX request logs. Direct binary POST DNS failures can originate in the agent's environment rather than Tayori.
 
 ### Direct binary upload (no Base64, no exposed MCP bearer token)
 

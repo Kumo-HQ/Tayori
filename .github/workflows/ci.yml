@@ -15,6 +15,8 @@ jobs:
           export PARTICIPANTS_JSON='{"dot":"test-token-dot-12345678901234567890","specialist":"test-token-specialist-12345678901234567890"}'
           echo "PARTICIPANTS_JSON=$PARTICIPANTS_JSON" >> "$GITHUB_ENV"
           # Assert the service forwards an overridden allowlist, including an explicit deny-all override.
+          export HOSTED_FILE_POLICY='public'
+          echo "HOSTED_FILE_POLICY=$HOSTED_FILE_POLICY" >> "$GITHUB_ENV"
           export HOSTED_FILE_DOMAINS='oaiusercontent.com,openai.com,files.example.test'
           echo "HOSTED_FILE_DOMAINS=$HOSTED_FILE_DOMAINS" >> "$GITHUB_ENV"
           HOSTED_FILE_DOMAINS='' docker compose config --format json | python3 -c 'import json,sys; assert json.load(sys.stdin)["services"]["bridge"]["environment"]["HOSTED_FILE_DOMAINS"] == ""'
@@ -28,8 +30,10 @@ jobs:
           curl -fsS -H 'Authorization: Bearer test-token-dot-12345678901234567890' http://localhost:8000/api/requests
       - name: Verify native file diagnostics and Compose allowlist
         run: |
+          test "$(docker compose exec -T bridge printenv HOSTED_FILE_POLICY)" = "$HOSTED_FILE_POLICY"
           test "$(docker compose exec -T bridge printenv HOSTED_FILE_DOMAINS)" = "$HOSTED_FILE_DOMAINS"
           docker compose exec -T bridge python - < tests/test_hosted_upload.py
+          docker compose exec -T bridge python - < tests/test_network_policy.py
       - name: Verify SQLite mailbox lifecycle
         run: |
           docker compose exec -T bridge python - < tests/test_mailbox.py
@@ -42,7 +46,7 @@ jobs:
         run: |
           python3 -m venv /tmp/tayori-browser-venv
           source /tmp/tayori-browser-venv/bin/activate
-          pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.56.0 jsonschema==4.26.0
+          pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.56.0 jsonschema==4.26.0 httpx==0.28.1 httpcore==1.0.9
           export CHROMIUM_EXECUTABLE="$(command -v google-chrome || command -v chromium || true)"
           if [ -z "$CHROMIUM_EXECUTABLE" ]; then
             python -m playwright install --with-deps chromium

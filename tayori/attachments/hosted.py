@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import httpx
+from .network import policy_mode
 
 DEFAULT_DOMAINS = "oaiusercontent.com,openai.com"
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z", re.ASCII)
@@ -48,7 +49,7 @@ def allowed_domains():
     ))
 
 
-def check_url(url):
+def check_url(url,mode=None):
     """Validate before making any network request. Never echo raw URL input."""
     if not isinstance(url,str) or any(ord(c)<=32 or ord(c)==127 for c in url):
         raise ValueError("HOSTED_FILE_INVALID_URL: expected a valid HTTPS file URL without whitespace or control characters")
@@ -73,8 +74,9 @@ def check_url(url):
             raise ValueError("HOSTED_FILE_INVALID_URL: ambiguous file URL hostname")
     except (httpx.InvalidURL,UnicodeError):
         raise ValueError("HOSTED_FILE_INVALID_URL: file URL could not be parsed") from None
+    mode=policy_mode() if mode is None else mode
     allowed=allowed_domains()
-    if not any(host==d or host.endswith("."+d) for d in allowed):
+    if mode=="strict" and not any(host==d or host.endswith("."+d) for d in allowed):
         # Keep output bounded even if an administrator enters a very large list.
         summary=", ".join(allowed[:12]) or "(none configured)"
         if len(allowed)>12:
@@ -106,7 +108,7 @@ def transport_error(host,error):
     # preserving the typed cause, so recognize common resolver phrases too.
     markers=("name or service not known","temporary failure in name resolution",
              "nodename nor servname provided","getaddrinfo failed","could not resolve host",
-             "no address associated with hostname","name resolution failed","no such host is known")
+             "no address associated with hostname","name resolution failed","no such host is known","dns resolution failed")
     if any(isinstance(c,socket.gaierror) for c in chain) or (
         isinstance(error,httpx.ConnectError) and any(marker in str(c).lower() for c in chain for marker in markers)
     ):
@@ -129,7 +131,7 @@ def status_error(host,status,location=None):
         except (ValueError,UnicodeError):
             target=None
         destination=f" to hostname '{target}'" if target else ""
-        return f"HOSTED_FILE_REDIRECT_BLOCKED: hostname '{host}' returned HTTP {status}{destination}; redirects are disabled"
+        return f"HOSTED_FILE_REDIRECT_BLOCKED: hostname '{host}' returned HTTP {status}{destination}; redirect not permitted or limit reached"
     if status in (401,403,404,410):
         return (f"HOSTED_FILE_REFERENCE_UNAVAILABLE: hostname '{host}' returned HTTP {status}; "
                 "file reference may have expired or access was denied; request a fresh reference")

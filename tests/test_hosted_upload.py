@@ -14,7 +14,7 @@ from tayori.attachments import tools, hosted
 
 class HostedUpload(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        env=patch.dict(os.environ,{"HOSTED_FILE_DOMAINS":"oaiusercontent.com,openai.com"})
+        env=patch.dict(os.environ,{"HOSTED_FILE_POLICY":"strict","HOSTED_FILE_DOMAINS":"oaiusercontent.com,openai.com"})
         env.start()
         self.addCleanup(env.stop)
         self.file={"download_url":"https://files.oaiusercontent.com/private-path.png?sig=private-token",
@@ -66,11 +66,14 @@ class HostedUpload(unittest.IsolatedAsyncioTestCase):
 
     async def run_transport(self,handler):
         original=httpx.AsyncClient
-        with patch.object(tools.httpx,"AsyncClient",side_effect=lambda **kw: original(transport=httpx.MockTransport(handler),**kw)) as client:
+        with patch.object(tools.httpx,"AsyncClient",side_effect=lambda **kw: original(**(kw|{"transport":httpx.MockTransport(handler)}))) as client:
             try:
                 return await tools.upload_hosted_attachment(self.file)
             finally:
-                self.assertEqual(client.call_args.kwargs,{"timeout":30,"follow_redirects":False,"trust_env":False})
+                kw=client.call_args.kwargs
+                from tayori.attachments.network import PinnedTransport
+                self.assertIsInstance(kw.pop("transport"),PinnedTransport)
+                self.assertEqual(kw,{"timeout":15,"follow_redirects":False,"trust_env":False})
 
     async def test_status_and_redirect_redaction(self):
         for status,code in [(302,"HOSTED_FILE_REDIRECT_BLOCKED"),(403,"HOSTED_FILE_REFERENCE_UNAVAILABLE"),
@@ -85,6 +88,25 @@ class HostedUpload(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"HTTP {status}",message)
             if status==302: self.assertIn("redirect.example",message)
             self.assertEqual(calls,["files.oaiusercontent.com"])
+
+    async def test_public_redirects_and_insecure_redirect_rejection(self):
+        payload=b"\x89PNG\r\n\x1a\nfixture"
+        calls=[]
+        def handler(request):
+            calls.append(request.url.host)
+            if request.url.host=="files.oaiusercontent.com":
+                return httpx.Response(302,headers={"location":"https://new-cdn.example/image.png?sig=private-token",
+                                                   "set-cookie":"secret=private-token"})
+            self.assertNotIn("cookie",request.headers)
+            self.assertNotIn("authorization",request.headers)
+            return httpx.Response(200,content=payload)
+        with patch.dict(os.environ,{"HOSTED_FILE_POLICY":"public"}), patch.object(tools,"store_attachment",return_value={"ok":True}) as store:
+            self.assertEqual(await self.run_transport(handler),{"ok":True})
+            store.assert_called_once_with("sample.png","image/png",payload)
+            self.assertEqual(calls,["files.oaiusercontent.com","new-cdn.example"])
+            with self.assertRaises(ValueError) as error:
+                await self.run_transport(lambda request:httpx.Response(302,headers={"location":"http://new-cdn.example/private-path?sig=private-token"}))
+            self.assert_safe(error,"HOSTED_FILE_INVALID_URL","new-cdn.example")
 
     async def test_network_failures_redacted(self):
         scenarios=[

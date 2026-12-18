@@ -55,6 +55,23 @@ def attachment_cards(rows,direction):
         cards.append(f"<a class='reference-card' href='/dashboard/attachments/{e(a['id'])}' download><span class='ref-symbol'>↓</span><span><strong>{e(a['filename'])}</strong><small>{e(a['mime_type'])} · {a['size']:,} bytes</small></span></a>")
     return "<h3>Attachments</h3>"+"".join(cards) if cards else ""
 
+def outbound_policy_panel():
+    # This is an instance-wide trust boundary, not a per-workspace permission.
+    # Display the policy here; only the deployment administrator can change it.
+    from ..attachments.network import policy_mode
+    try: mode=policy_mode()
+    except ValueError: mode="invalid"
+    descriptions={
+        "public":("Public internet","Public HTTPS files from any provider; private networks blocked."),
+        "strict":("Restricted","Approved HTTPS file domains only; private networks blocked."),
+        "trusted":("Trusted network","Public HTTPS files and explicitly administrator-approved private hosts and networks."),
+        "invalid":("Invalid configuration","Native file downloads are disabled until the administrator corrects the policy.")
+    }
+    title,description=descriptions[mode]
+    return f"""<div class='panel'><h2>External resource access</h2>
+    <div class='agent'><strong>{e(title)}</strong><span class='pill'>Instance policy</span></div>
+    <p class='muted'>{e(description)}</p><small>Managed by the deployment administrator through <code>HOSTED_FILE_POLICY</code>. Artifact viewers receive only explicitly linked files and approved data.</small></div>"""
+
 def dashboard(user,rows,requests,public,items,resources=()):
     directory={r["name"]:r for r in rows}
     def person(name):
@@ -82,5 +99,5 @@ def dashboard(user,rows,requests,public,items,resources=()):
         details.append(f"<article class='detail' id='msg{i}' {'hidden' if i else ''}><div class='detail-toolbar'><small>{status(r)}</small><form method='post' action='/dashboard/correspondence/delete'><input type='hidden' name='id' value='{e(r['id'])}'><button type='submit' class='danger-outline' onclick=\"return confirm('Permanently delete this correspondence, including its reply and references? Outstanding requests will also be cancelled.')\"><svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6m5 4v6m4-6v6'/></svg>Delete</button></form></div><h1>{e(r['title'])}</h1><p class='muted'>{pair(r)}</p><section class='message-section'><h2>{'Request' if r.get('expects_response',True) else 'Message'}</h2>{person(r['creator'])}{markdown(r['instructions'])}<h3>References</h3>{references(r.get('refs'))}{attachment_cards(r.get('attachments',[]),'request')}</section>{reply}{attachment_cards(r.get('attachments',[]),'response')}<details><summary>Technical details</summary>{technical}</details></article>")
     correspondence="<section class='view' id='correspondence' hidden><h1>Correspondence</h1><div class='split'><div class='panel'><div class='filterbar'><input id='search' placeholder='Search messages' aria-label='Search messages'><select id='filter' aria-label='Filter status'><option value='all'>All</option><option value='pending'>Queued</option><option value='accepted'>Processing</option><option value='completed'>Replied</option><option value='delivered'>Delivered (one-way)</option></select></div>"+"".join(buttons)+"</div><div class='panel'>"+("".join(details) or "<p>No correspondence yet.</p>")+"</div></div></section>"
     participants="<section class='view' id='participants' hidden><h1>Participants</h1><p class='muted'>Manage assistant identities and access to your workspace.</p><div class='participant-list'>"+items+"</div><details class='panel manual-access'><summary>Manual credentials</summary><p class='muted'>Issue or revoke a token for a headless client.</p><form method='post' action='/dashboard/participants'><input name='name' required maxlength='64' placeholder='Participant name'><button name='action' value='issue'>Issue token</button><button class='secondary' name='action' value='revoke'>Revoke</button></form><small>OAuth clients register automatically. Manual tokens are for headless clients.</small></details></section>"
-    settings=f"<section class='view' id='settings' hidden><h1>Settings</h1><div class='panel'><h2>MCP connection</h2><div class='endpoint-field'><code>{e(public+'/mcp')}</code><button type='button' class='copy-icon' data-copy='{e(public+'/mcp')}' aria-label='Copy endpoint' title='Copy endpoint'><svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><rect x='8' y='8' width='12' height='12' rx='2'/><path d='M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2'/></svg></button></div><p class='muted endpoint-meta'>Streamable HTTP · OAuth / DCR</p><span class='copy-status' role='status'></span></div><form method='post' action='/logout'><button class='secondary'>Sign out</button></form></section>"
+    settings=f"<section class='view' id='settings' hidden><h1>Settings</h1><div class='panel'><h2>MCP connection</h2><div class='endpoint-field'><code>{e(public+'/mcp')}</code><button type='button' class='copy-icon' data-copy='{e(public+'/mcp')}' aria-label='Copy endpoint' title='Copy endpoint'><svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><rect x='8' y='8' width='12' height='12' rx='2'/><path d='M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2'/></svg></button></div><p class='muted endpoint-meta'>Streamable HTTP · OAuth / DCR</p><span class='copy-status' role='status'></span></div>{outbound_policy_panel()}<form method='post' action='/logout'><button class='secondary'>Sign out</button></form></section>"
     return page(overview+correspondence+participants+resource_section("data-hub",resources,rows)+resource_section("artifacts",resources,rows)+settings,dashboard=True,headers={"Cache-Control":"no-store"})

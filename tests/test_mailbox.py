@@ -123,6 +123,7 @@ class NativeAttachment(unittest.TestCase):
                    "Accept": "application/json, text/event-stream"}
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
             "DATABASE_PATH": os.path.join(temp, "native.db"),
+            "HOSTED_FILE_POLICY":"strict",
             "HOSTED_FILE_DOMAINS": "oaiusercontent.com,openai.com",
             "PUBLIC_URL": "https://tayori.example",
         }), patch.dict(participants, {"native-test": token, "native-reader": token+"-reader", "native-stranger": token+"-stranger"}), TestClient(app) as client:
@@ -148,7 +149,7 @@ class NativeAttachment(unittest.TestCase):
                 "list_activity", "get_channel", "get_channel_schema", "set_channel_schema", "publish_channel", "publish_channel_records",
                 "list_channel_records", "get_artifact", "update_artifact",
                 "bind_artifact_channel", "list_artifact_bindings", "approve_artifact_binding", "revoke_artifact_binding", "get_artifact_data",
-                "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload",
+                "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload", "import_external_file",
             ])
 
             self.assertNotIn("schema",tools["create_channel"]["inputSchema"]["required"])
@@ -194,7 +195,7 @@ class NativeAttachment(unittest.TestCase):
                 return httpx.Response(200, content=png, headers={"content-type": "image/png"})
             real_client = httpx.AsyncClient
             with patch.object(attachment_tools.httpx, "AsyncClient",
-                              side_effect=lambda **kw: real_client(transport=httpx.MockTransport(download), **kw)):
+                              side_effect=lambda **kw: real_client(**(kw|{"transport":httpx.MockTransport(download)}))):
                 result = rpc("tools/call", {"name": "upload_hosted_attachment", "arguments": {"file": file}})
                 self.assertFalse(result.get("isError", False), result)
                 meta = json.loads(result["content"][0]["text"])
@@ -241,7 +242,7 @@ class NativeAttachment(unittest.TestCase):
                 (lambda request:httpx.Response(302,headers={"location":"https://redirect.example/private-path?sig=private-token"}),"HOSTED_FILE_REDIRECT_BLOCKED"),
                 (lambda request:httpx.Response(500,content=b"private-token"),"HOSTED_FILE_HTTP_FAILED"),
             ):
-                with patch.object(attachment_tools.httpx,"AsyncClient",side_effect=lambda **kw:real_client(transport=httpx.MockTransport(handler),**kw)):
+                with patch.object(attachment_tools.httpx,"AsyncClient",side_effect=lambda **kw:real_client(**(kw|{"transport":httpx.MockTransport(handler)}))):
                     result=rpc("tools/call",{"name":"upload_hosted_attachment","arguments":{"file":{**file,"download_url":"https://files.oaiusercontent.com/private-path?sig=private-token"}}})
                     self.assertTrue(result["isError"])
                     diagnostic=result["content"][0]["text"]
@@ -250,6 +251,19 @@ class NativeAttachment(unittest.TestCase):
                     self.assertNotIn("private-path",diagnostic)
                     self.assertNotIn("private-token",diagnostic)
 
+            # Public mode accepts a new provider without changing the strict allowlist.
+            with patch.dict(os.environ,{"HOSTED_FILE_POLICY":"public"}):
+                def public_download(request):
+                    self.assertEqual(request.url.host,"new-provider.example")
+                    return httpx.Response(200,content=png,headers={"content-type":"image/png"})
+                with patch.object(attachment_tools.httpx,"AsyncClient",side_effect=lambda **kw:real_client(**(kw|{"transport":httpx.MockTransport(public_download)}))):
+                    for name,args in (
+                        ("upload_hosted_attachment",{"file":{**file,"download_url":"https://new-provider.example/image.png"}}),
+                        ("import_external_file",{"url":"https://new-provider.example/image.png","filename":"imported.png"}),
+                    ):
+                        result=rpc("tools/call",{"name":name,"arguments":args})
+                        self.assertFalse(result.get("isError",False),result)
+                        self.assertEqual(json.loads(result["content"][0]["text"])["sha256"],hashlib.sha256(png).hexdigest())
             def call(name, arguments, caller=token):
                 return rpc("tools/call", {"name": name, "arguments": arguments}, caller)
 
