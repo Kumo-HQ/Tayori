@@ -165,7 +165,7 @@ class LiveBrowser(unittest.TestCase):
                             expect(screen.get_by_role("button",name="Fullscreen",exact=True)).to_be_focused()
                             self.assertEqual(external,[])
                             if os.getenv("ARTIFACT_SCREENSHOT"): screen.screenshot(path=os.environ["ARTIFACT_SCREENSHOT"])
-                            screen.locator(".artifact-bindings summary").click()
+                            screen.get_by_text("Data bindings (2)",exact=True).click()
                             screen.locator("select[name=channel_id]").select_option(ch)
                             screen.get_by_role("button",name="Choose fields").click()
                             expect(screen.get_by_role("heading",name="Bind channel fields")).to_be_visible()
