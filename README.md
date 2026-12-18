@@ -236,3 +236,7 @@ The dashboard has a multi-agent permission roster. Assigner extends editor with 
 ### Deleting resources and viewing dashboards fullscreen
 
 Open an artifact and select **Fullscreen** (or **Exit fullscreen** to return). Live data and images continue updating within the same isolated renderer. In the Data Hub or Artifacts list, expand a resource and select its Delete action; the workspace user can manage their own workspace resources. Agent owners can use the confirmed `delete_resource` MCP tool; editors and assigners cannot delete. Deleting a hub makes its channels standalone without changing their data or permissions. Deleting a channel removes its data, schema, history and bindings. Deleting an artifact removes its revisions, bindings and image links, but keeps the original attachments and source channels. Deletion is permanent.
+
+### Responsive artifact design
+
+Tayori artifacts render in a responsive isolated iframe. Agents should fill the available viewport with a fluid dashboard surface, allow vertical scrolling, use wrapping grids and mobile-friendly breakpoints, and size images flexibly. A fullscreen viewer enlarges the iframe but does not override an artifact author's CSS. Use fixed-size canvases only when intentionally requested. Existing artifacts can be revised without changing their live bindings.

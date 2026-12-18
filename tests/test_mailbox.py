@@ -152,6 +152,9 @@ class NativeAttachment(unittest.TestCase):
                 "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload", "import_external_file", "delete_resource",
             ])
 
+            self.assertIn("responsive",tools["create_artifact"]["description"])
+            for guidance in ("responsive dashboard", "fullscreen", "mobile-first", "horizontal overflow"):
+                self.assertIn(guidance,tools["update_artifact"]["description"])
             self.assertNotIn("schema",tools["create_channel"]["inputSchema"]["required"])
             self.assertIn("expected_schema_version",tools["set_channel_schema"]["inputSchema"]["required"])
             contract={"type":"object","properties":{"cpu":{"type":"number"}},"required":["cpu"]}
