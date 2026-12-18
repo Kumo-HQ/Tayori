@@ -150,6 +150,7 @@ class NativeAttachment(unittest.TestCase):
                 "list_channel_records", "get_artifact", "update_artifact",
                 "bind_artifact_channel", "list_artifact_bindings", "approve_artifact_binding", "revoke_artifact_binding", "get_artifact_data",
                 "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload", "import_external_file", "delete_resource",
+                "bind_artifact_action", "list_artifact_actions", "approve_artifact_action", "revoke_artifact_action",
             ])
 
             self.assertIn("responsive",tools["create_artifact"]["description"])
@@ -375,6 +376,14 @@ class NativeAttachment(unittest.TestCase):
             self.assertTrue(call("get_channel",args_channel,token+"-stranger")["isError"])
             success("revoke_artifact_binding",{"artifact_id":artifact["id"],"alias":"metrics","expected_revision":2})
             self.assertIsNone(success("get_artifact_data",{"artifact_id":artifact["id"]},token+"-stranger")["bindings"]["metrics"]["data"])
+
+            questions=success("create_channel",{"title":"Action questions"},token+"-reader")
+            success("publish_channel",{"channel_id":questions["id"],"value":{"question_id":"q1","question":"Proceed?","options":["Yes","No"]},"expected_version":0},token+"-reader")
+            action=success("bind_artifact_action",{"artifact_id":artifact["id"],"alias":"poll","input_channel_id":questions["id"]},token+"-reader")
+            self.assertEqual(action["status"],"approved")
+            self.assertEqual(success("list_artifact_actions",{"artifact_id":artifact["id"]},token+"-reader")[0]["output_channel_id"],action["output_channel_id"])
+            self.assertTrue(call("revoke_artifact_action",{"artifact_id":artifact["id"],"alias":"poll","expected_revision":1},token+"-stranger")["isError"])
+            success("revoke_artifact_action",{"artifact_id":artifact["id"],"alias":"poll","expected_revision":1},token+"-reader")
 
             aid = meta["id"]
             args = {"attachment_id": aid}

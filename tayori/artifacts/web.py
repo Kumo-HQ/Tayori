@@ -6,7 +6,7 @@ from urllib.parse import parse_qs
 from fastapi import Request, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from ..resources import service as r
-from . import bindings, renderer, images
+from . import bindings, renderer, images, actions
 
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"}
 
@@ -54,12 +54,29 @@ VIEWER_JS = r"""
      event.preventDefault();expanded(false);fullscreen.focus();
    }
  });
- let version=-1, etag='', latest={}, assets=Object.create(null), loaded=false, stopped=false, timer, active=false, liveLabel='Live';
+ let version=-1, etag='', latest={}, choices={}, submitting=false, assets=Object.create(null), loaded=false, stopped=false, timer, active=false, liveLabel='Live';
  const send=()=>{if(loaded && frame.contentWindow) frame.contentWindow.postMessage({
-   type:'tayori:artifact-data',bindings:latest,images:assets,theme:document.documentElement.dataset.theme
+   type:'tayori:artifact-data',bindings:latest,actions:choices,artifactRevision:version,images:assets,theme:document.documentElement.dataset.theme
  },'*')};
  frame.addEventListener('load',()=>{loaded=true;send()});
  new MutationObserver(send).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+ window.addEventListener('message',async event=>{
+   if(event.source!==frame.contentWindow || event.origin!=='null' || !event.data || event.data.type!=='tayori:artifact-action' || submitting || stopped || !loaded)return;
+   const m=event.data;
+   const b=Object.prototype.hasOwnProperty.call(choices,m.alias)?choices[m.alias]:null;
+   const q=b?.questions?.find(q=>q.question_id===m.question_id && q.question_revision===m.question_revision);
+   if(!b || b.status!=='ready' || b.revision!==m.action_revision || m.artifact_revision!==version || !q || q.answered!==null || !q.options.includes(m.answer))return;
+   submitting=true;
+   try {
+     if(!window.confirm('Record your response?\n\n'+q.question+'\n\nAnswer: '+m.answer+'\nDestination: '+b.destination))return;
+     const res=await fetch(url.replace(/\/state$/,'/action'),{method:'POST',credentials:'same-origin',cache:'no-store',
+       headers:{'Content-Type':'application/json'},body:JSON.stringify({alias:m.alias,action_revision:m.action_revision,
+       artifact_revision:m.artifact_revision,question_id:m.question_id,question_revision:m.question_revision,answer:m.answer}),signal:AbortSignal.timeout(10000)});
+     if(!res.ok){const error=await res.json().catch(()=>({}));window.alert(typeof error.detail==='string'?error.detail:'Response was not saved. Refresh and try again.');}
+     etag='';clearTimeout(timer);refresh();
+   }catch{window.alert('Could not confirm the response was saved. Refresh before retrying.');}
+   finally{submitting=false;}
+ });
  const schedule=(ms=3000)=>{clearTimeout(timer);if(!stopped)timer=setTimeout(refresh,ms)};
  async function refresh(){
    if(stopped || active)return;
@@ -67,11 +84,11 @@ VIEWER_JS = r"""
    if(document.hidden){active=false;schedule();return;}
    try{
      const res=await fetch(url+'?known_version='+version,{credentials:'same-origin',cache:'no-store',headers:etag?{'If-None-Match':etag}:{},signal:AbortSignal.timeout(10000)});
-     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};assets=Object.create(null);stopped=true;status.textContent='Artifact unavailable or access revoked.';return;}
+     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};choices={};assets=Object.create(null);stopped=true;status.textContent='Artifact unavailable or access revoked.';return;}
      if(res.status===304){status.textContent=liveLabel;return;}
      if(!res.ok)throw Error('Refresh failed');
      const state=await res.json();
-     latest=state.bindings;
+     latest=state.bindings;choices=state.actions||{};
      const incoming=Object.create(null);
      for(const image of state.images || []){
        if(!/^[0-9a-f-]{36}$/.test(image.id))continue;
@@ -91,11 +108,11 @@ VIEWER_JS = r"""
      const unavailable=Object.values(latest).some(b=>b.status==='unavailable');
      liveLabel=unavailable?'Live · Some bindings unavailable':'Live';status.textContent=liveLabel;
    }catch{
-     latest={};assets=Object.create(null);send();etag='';status.textContent='Connection interrupted · Retrying';
+     latest={};choices={};assets=Object.create(null);send();etag='';status.textContent='Connection interrupted · Retrying';
    }finally{active=false;schedule();}
  }
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){clearTimeout(timer);refresh()}});
- window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);latest={};assets=Object.create(null);frame.srcdoc=''});
+ window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);latest={};choices={};assets=Object.create(null);frame.srcdoc=''});
  window.addEventListener('pageshow',()=>{if(stopped){stopped=false;version=-1;etag='';refresh()}});
  refresh();
 })();
@@ -105,14 +122,14 @@ def state(scope, artifact_id, known_version):
     with r.transaction() as c:
         a=r.resource(c,scope,artifact_id)
         if a["kind"]!="artifact": raise ValueError("Artifact not available")
-        payload={"version":a["version"],"bindings":bindings.data(c,a),"images":images.metadata(c,artifact_id)}
+        payload={"version":a["version"],"bindings":bindings.data(c,a),"actions":actions.data(c,a),"images":images.metadata(c,artifact_id)}
         etag='"'+hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()+'"'
         if a["version"]!=known_version:
             rev=r.read_version(c,a,"owner",None)["revision"]
             payload["document"]=renderer.document(rev["value"] if rev else "")
         return payload,etag
 
-def viewer_markup(a, items, sources=()):
+def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), action_hubs=()):
     e=lambda x:html.escape(str(x),quote=True)
     rid=e(a["id"])
     controls=[]
@@ -132,12 +149,46 @@ def viewer_markup(a, items, sources=()):
       <label>Schema channel<select name='channel_id' required>{options}</select></label>
       <div class='profile-actions'><button type='submit' class='secondary'>Choose fields</button></div></form>""" if sources else ""
     from ..web.resources import delete_control
+    action_panel=action_markup(a,action_items,action_sources,action_hubs)
     return f"""<section class='view' id='artifacts'><div id='artifact-presentation'><div class='artifact-toolbar'><div><a class='artifact-back' href='/dashboard/artifacts'>← Artifacts</a><h1>{e(a['title'])}</h1></div>
     <div class='artifact-indicators'><small id='artifact-revision'>Loading revision</small><span class='credential-state'><i class='valid'></i><span id='artifact-status' role='status'>Connecting…</span></span>
     <button class='secondary' type='button' id='artifact-fullscreen' aria-pressed='false'>
     <svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3'/></svg><span id='artifact-fullscreen-label'>Fullscreen</span></button></div></div>
     <div class='artifact-surface'><iframe id='artifact-frame' title='Dashboard: {e(a['title'])}' sandbox='allow-scripts' referrerpolicy='no-referrer' data-state-url='/dashboard/artifact/{rid}/state'></iframe></div></div>
-    <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}{picker}</details>{delete_control(a)}</section><script>{VIEWER_JS}</script>"""
+    <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}{picker}</details>{action_panel}{delete_control(a)}</section><script>{VIEWER_JS}</script>"""
+
+def action_markup(a,items,sources,hubs):
+    e=lambda x:html.escape(str(x),quote=True)
+    rid=e(a["id"])
+    rows=[]
+    for b in items:
+        buttons=""
+        if b["status"]=="pending":
+            buttons+="<button name='operation' value='approve'>Approve action</button>"
+        if b["status"]!="revoked":
+            buttons+="<button class='danger-outline' name='operation' value='revoke'>Revoke</button>"
+        elif b["admin_managed"]:
+            buttons+="<button class='secondary' name='operation' value='unlock'>Allow new proposal</button>"
+        rows.append(f"""<div class='agent artifact-binding'><div><strong>{e(b['alias'])}</strong>
+            <small>{e(b['input_title'])} → {e(b['output_title'])} · {e(b['status'])}</small></div>
+            <form method='post' action='/dashboard/artifact-action'><input type='hidden' name='artifact_id' value='{rid}'>
+            <input type='hidden' name='alias' value='{e(b['alias'])}'><input type='hidden' name='revision' value='{b['revision']}'>{buttons}</form></div>""")
+    inputs="".join(f"<option value='{e(ch['id'])}'>{e(ch['title'])}</option>" for ch in sources)
+    outputs="".join(f"<option value='{e(ch['id'])}'>{e(ch['title'])}</option>" for ch in sources if ch["mode"]=="collection")
+    hub_options="".join(f"<option value='{e(h['id'])}'>{e(h['title'])}</option>" for h in hubs)
+    create=f"""<details class='resource-schema'><summary>New action binding</summary>
+        <form method='post' action='/dashboard/artifact-action' class='profile-form'>
+        <input type='hidden' name='artifact_id' value='{rid}'><input type='hidden' name='operation' value='create'>
+        <div class='profile-fields'><label>Action alias<input name='alias' required maxlength='48' placeholder='questions'></label>
+        <label>Input channel<select name='input_channel_id' required>{inputs}</select></label>
+        <label>Output channel<select name='output_channel_id'><option value=''>Create response collection</option>{outputs}</select></label>
+        <label>Output hub (new collection only)<select name='output_hub_id'><option value=''>Create a new hub</option>{hub_options}</select></label></div>
+        <small>Use an existing collection OR create a new one. Input and output must be different. Add the action alias to the artifact HTML to render question controls.</small>
+        <div class='profile-actions'><button type='submit'>Create and approve action</button></div></form></details>""" if inputs else ""
+    return f"""<details class='panel artifact-bindings'><summary>Action bindings ({len(items)})</summary>
+        <p class='muted'>The logged-in user can confirm a choice to append a response to an approved output collection. No general write access is granted.</p>
+        {''.join(rows) or '<p>No action bindings yet.</p>'}{create}</details>"""
+
 
 def binding_picker(a,source,items):
     e=lambda x:html.escape(str(x),quote=True)
@@ -173,8 +224,12 @@ def install(app,current,origin,page):
                 if a["kind"]!="artifact": raise ValueError("Artifact not available")
             items=bindings.admin_bindings(user["id"],artifact_id)
             sources=bindings.admin_schema_sources(user["id"],artifact_id)
+            action_items=actions.admin_list(user["id"],artifact_id)
+            with r.transaction() as c:
+                action_sources=[dict(ch) for ch in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='channel' ORDER BY title,id",(user["id"],)) if r.LEVEL[r.effective(c,ch,a["owner"])]>=1]
+                action_hubs=[dict(h) for h in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='hub' ORDER BY title,id",(user["id"],))]
         except ValueError as exc: raise HTTPException(404,"Artifact not available") from exc
-        return page(viewer_markup(a,items,sources),dashboard=True,headers=HEADERS)
+        return page(viewer_markup(a,items,sources,action_items,action_sources,action_hubs),dashboard=True,headers=HEADERS)
 
     @app.get("/dashboard/artifact/{artifact_id}/bind",response_class=HTMLResponse)
     def pick_fields(request:Request,artifact_id:str,channel_id:str):
@@ -231,6 +286,46 @@ def install(app,current,origin,page):
             from ..core.config import INLINE_IMAGE_TYPES
             if not row or row["mime_type"] not in INLINE_IMAGE_TYPES: raise HTTPException(404)
             return Response(row["data"],media_type=row["mime_type"],headers=HEADERS|{"Content-Security-Policy":"default-src 'none'; sandbox"})
+
+    @app.post("/dashboard/artifact/{artifact_id}/action")
+    async def submit_action(request:Request,artifact_id:str):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        try:
+            raw=bytearray()
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw)>8192: raise ValueError("Action payload too large")
+            data=json.loads(raw)
+            fields={"alias","action_revision","artifact_revision","question_id","question_revision","answer"}
+            if not isinstance(data,dict) or set(data)!=fields: raise ValueError("Invalid action payload")
+            if any(type(data[k]) is not int for k in ("action_revision","artifact_revision","question_revision")) or any(not isinstance(data[k],str) for k in ("alias","question_id","answer")):
+                raise ValueError("Invalid action value")
+            result=actions.submit(user["id"],artifact_id,**data)
+        except (ValueError,UnicodeError,RecursionError) as exc:
+            raise HTTPException(400,str(exc)) from exc
+        return JSONResponse(result,headers=HEADERS)
+
+    @app.post("/dashboard/artifact-action")
+    async def manage_action(request:Request):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        form=parse_qs((await request.body()).decode())
+        def field(name,default=""): return form.get(name,[default])[0]
+        rid=field("artifact_id")
+        try:
+            with r.transaction(True) as c:
+                if field("operation")=="create":
+                    a=r.resource(c,user["id"],rid)
+                    i=r.resource(c,user["id"],field("input_channel_id"))
+                    actions.propose(c,user["id"],user["id"],a,i,field("alias"),
+                        field("output_channel_id") or None,field("output_hub_id") or None,admin=True)
+                else:
+                    actions.change(c,user["id"],user["id"],rid,field("alias"),int(field("revision")),field("operation"),admin=True)
+        except ValueError as exc: raise HTTPException(400,str(exc)) from exc
+        return RedirectResponse("/dashboard/artifact/"+rid,303)
 
     @app.post("/dashboard/artifact-binding")
     async def manage_binding(request:Request):

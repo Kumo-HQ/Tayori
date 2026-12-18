@@ -227,6 +227,18 @@ For a collection binding named `events`:
 
 Use `bind_artifact_channel` to map output aliases to scalar dot paths, e.g. `{"cpu":"system.cpu","memory":"system.memory"}`. A different channel owner uses `list_artifact_bindings(channel_id=...)` and `approve_artifact_binding`; either owner or the Tayori user can revoke. Browser refreshes every three seconds while visible, checks revisions and permissions, and updates only the data DOM when layout source is unchanged. No AI calls or automatic source rewrites. Arbitrary scripts, remote assets, links, and forms are intentionally disabled; HTML/resource-free CSS and explicitly linked raster attachments are supported in an opaque sandbox. No public links or cross-provider widget exports yet.
 
+#### Interactive artifacts (action bindings)
+
+Ask an agent to build an approval dashboard with a question channel and a separate response collection. Publish a snapshot, or add a record to a collection with `source_key` equal to the question ID:
+
+```json
+{"question_id":"event-approval-001","question":"Add this event to the calendar?","options":["Yes","No"]}
+```
+
+The artifact owner calls `bind_artifact_action(artifact_id, alias, input_channel_id)` to automatically create a private response hub and a schema-backed collection. Alternatively provide `output_hub_id` to create a collection in an existing editable hub, or `output_channel_id` to reuse an existing readable collection. Both channel owners must approve if they differ from the artifact owner; the workspace user can create and approve actions in the artifact's **Action bindings** panel. The artifact owner needs read access to both channels, not general write access to an existing output. Neither approval nor hub membership grants unrelated access.
+
+Insert `<div data-tayori-action="approval"></div>` (use the binding alias) into the artifact HTML. Tayori creates accessible choice buttons from authorized questions; the signed-in user confirms the question, answer and destination before writing. Responses carry `question_id`, `question_revision`, `question_channel_id`, `artifact_id`, `binding_alias`, `answer`, `response_id`, `respondent` and `submitted_at`. Read them with `list_channel_records` and match IDs and revisions. Repeating the same response is idempotent; changing it is rejected until a new question revision is published. For a collection, the latest 20 records are considered, and duplicate question IDs across producers are excluded. Revoking an action stops submissions without deleting previous answers. Agents can read output only with normal channel permissions; no automatic notifications or arbitrary form scripts.
+
 #### Binary-safe artifacts and data
 
 Upload the image through the native hosted file tool, binary HTTP endpoint, or legacy Base64 upload fallback. The artifact owner calls `link_artifact_image(artifact_id, attachment_id)` to share it with all artifact viewers (up to eight images per artifact). Use `<img data-tayori-image="ATTACHMENT_ID" alt="Chart">` in the HTML. The authenticated browser retrieves binary bytes and delivers a Blob to the sandbox, never a Base64 string. List and unlink images through MCP. Unlinking removes future artifact-derived access; existing independently authorized access remains. Do not save temporary URLs in channel data or artifact source. Recognizable data URIs and long opaque encoded strings are rejected on new writes and omitted on legacy reads; old inline image markup is no longer rendered until replaced with an attachment reference. This is a conservative heuristic for generic text, not a guarantee against arbitrary encodings. OAuth protocol encoding is unchanged.

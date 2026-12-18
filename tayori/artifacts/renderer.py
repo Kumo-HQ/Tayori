@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 ALLOWED = frozenset("main section article aside header footer nav div span p h1 h2 h3 h4 h5 h6 strong b em i u s small mark sub sup blockquote pre code ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td figure figcaption details summary hr br img progress meter template".split())
 VOID = frozenset(("hr","br","img","col"))
 DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea title noembed noframes plaintext select button form audio video canvas".split())
-ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image".split())
+ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image data-tayori-action".split())
 IMAGE_ID = re.compile(r"[0-9a-f-]{36}\Z")
 
 def safe_css(css):
@@ -126,6 +126,41 @@ RUNTIME = r"""
       else el.value=0;
     }
   }
+  // Controls are created only from server-supplied, authorized question metadata.
+  const actionViews=new Map();
+  function renderActions(actions, artifactRevision) {
+    for(const host of elements(root,'[data-tayori-action]')){
+      const alias=host.getAttribute('data-tayori-action');
+      const binding=own(actions,alias)?actions[alias]:null;
+      const fingerprint=JSON.stringify([binding,artifactRevision]);
+      if(actionViews.get(host)===fingerprint)continue;
+      actionViews.set(host,fingerprint);
+      host.replaceChildren();
+      if(!binding || binding.status!=='ready'){
+        const note=document.createElement('p');note.textContent='Action unavailable · awaiting authorization';host.append(note);continue;
+      }
+      for(const q of binding.questions){
+        const group=document.createElement('section');group.className='tayori-question';
+        const title=document.createElement('p');title.textContent=q.question;group.append(title);
+        const row=document.createElement('div');row.className='tayori-choices';
+        const note=document.createElement('small');note.setAttribute('role','status');
+        if(q.answered!==null)note.textContent='Recorded: '+q.answered;
+        for(const answer of q.options){
+          const button=document.createElement('button');button.type='button';button.textContent=answer;
+          button.disabled=q.answered!==null;
+          button.addEventListener('click',event=>{
+            if(!event.isTrusted || button.disabled)return;
+            parent.postMessage({type:'tayori:artifact-action',alias,action_revision:binding.revision,
+               artifact_revision:artifactRevision,question_id:q.question_id,question_revision:q.question_revision,answer},'*');
+          });
+          row.append(button);
+        }
+        group.append(row,note);host.append(group);
+      }
+      if(!binding.questions.length){const note=document.createElement('p');note.textContent='No questions available';host.append(note);}
+    }
+    for(const host of actionViews.keys())if(!host.isConnected)actionViews.delete(host);
+  }
   window.addEventListener('message',event=>{
     if(event.source!==parent || !event.data || event.data.type!=='tayori:artifact-data') return;
     const values=Object.create(null);
@@ -155,6 +190,7 @@ RUNTIME = r"""
       }
     }
     updateImages(event.data.images || {});
+    renderActions(event.data.actions || {},event.data.artifactRevision);
     document.documentElement.dataset.theme=event.data.theme==='dark'?'dark':'light';
   });
 })();
@@ -174,5 +210,6 @@ def document(source):
             ":root[data-theme=dark]{color-scheme:dark;--ink:#dce7f5;--surface:#182635;--accent:#a6c8ef}"
             "html{background:var(--surface);color:var(--ink)}body{margin:0;padding:20px;font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}"
             "*,*::before,*::after{box-sizing:border-box}img{max-width:100%;height:auto}table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left}progress,meter{max-width:100%;accent-color:var(--accent)}"
+            ".tayori-question{margin:12px 0;padding:16px;border:1px solid var(--accent);border-radius:12px}.tayori-question p{margin:0 0 12px}.tayori-choices{display:flex;flex-wrap:wrap;gap:8px}.tayori-choices button{font:inherit;color:var(--surface);background:var(--accent);border:1px solid var(--accent);border-radius:8px;min-height:44px;padding:8px 18px;cursor:pointer}.tayori-choices button:disabled{opacity:.65;cursor:default}.tayori-choices button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}.tayori-question small{display:block;margin-top:8px}"
             +css+"</style></head><body>"+(body or "<p>No artifact source yet. Ask an authorized agent to create a dashboard.</p>")
             +"<script nonce=\""+nonce+"\">"+RUNTIME+"</script></body></html>")

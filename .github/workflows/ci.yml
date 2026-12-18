@@ -39,6 +39,7 @@ jobs:
           docker compose exec -T bridge python - < tests/test_mailbox.py
           docker compose exec -T bridge python - < tests/test_resources.py
           docker compose exec -T bridge python - < tests/test_artifacts.py
+          docker compose exec -T bridge python - < tests/test_actions.py
           docker compose restart bridge
           for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && break; sleep 2; done
           curl -fsS -H 'Authorization: Bearer test-token-dot-12345678901234567890' http://localhost:8000/api/requests | grep -q answer

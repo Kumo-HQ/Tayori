@@ -15,7 +15,7 @@ from tayori.core.database import run
 from tayori.core.identity import identity, workspace
 from tayori.core.migrations import initialize_database
 from tayori.resources import service as r
-from tayori.artifacts import web, bindings as b, images
+from tayori.artifacts import web, bindings as b, images, actions
 from tayori.attachments.storage import store_attachment
 import base64
 from tayori.web.views import page
@@ -58,6 +58,10 @@ class LiveBrowser(unittest.TestCase):
                 png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf0sAAAAASUVORK5CYII=")
                 aid=store_attachment("chart.png","image/png",png)["id"]
                 images.link_artifact_image(a,aid)
+                questions=r.create_channel("Questions")["id"]
+                r.publish_channel(questions,{"question_id":"test-1","question":"Proceed?","options":["Yes","No"]},0)
+                action=actions.bind_artifact_action(a,"poll",questions)
+                source+='<div data-tayori-action="poll"></div>'
                 source+=f'<img id="chart" data-tayori-image="{aid}" alt="Chart">'
                 r.update_artifact(a,source,0)
                 identity.set("producer")
@@ -100,6 +104,24 @@ class LiveBrowser(unittest.TestCase):
                             expect(frame.locator("#chart")).to_have_js_property("naturalWidth",1,timeout=10000)
                             expect(frame.locator("#cpu")).to_have_css("font-size","36px")
                             expect(frame.locator("#events li")).to_have_text("First event")
+                            expect(frame.get_by_role("button",name="Yes",exact=True)).to_be_enabled()
+                            screen.once("dialog",lambda dialog:dialog.dismiss())
+                            frame.get_by_role("button",name="Yes",exact=True).click()
+                            expect(frame.get_by_role("button",name="Yes",exact=True)).to_be_enabled()
+                            identity.set("owner")
+                            self.assertEqual(r.list_channel_records(action["output_channel_id"])["records"],[])
+                            dialogs=[]
+                            def confirm(dialog):
+                                dialogs.append(dialog.message)
+                                dialog.accept()
+                            screen.once("dialog",confirm)
+                            frame.get_by_role("button",name="Yes",exact=True).click()
+                            expect(frame.get_by_role("button",name="Yes",exact=True)).to_be_disabled(timeout=10000)
+                            self.assertIn("Proceed?",dialogs[0])
+                            self.assertIn("Answer: Yes",dialogs[0])
+                            record=r.list_channel_records(action["output_channel_id"])["records"][0]["value"]
+                            self.assertEqual((record["question_id"],record["answer"]),("test-1","Yes"))
+                            identity.set("producer")
                             expect(frame.locator("#label")).to_have_text("<img src=x onerror=alert(1)>")
                             self.assertEqual(frame.locator("#label img").count(),0)
                             self.assertIsNone(screen.evaluate("window.__unsafe"))

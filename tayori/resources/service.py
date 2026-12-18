@@ -377,6 +377,7 @@ def _delete_resource(c,r,actor,admin=False):
     # These legacy tables have no cascading foreign keys. Clean them atomically.
     # Original attachments, other resources, and their ACLs are deliberately retained.
     c.execute("DELETE FROM artifact_bindings WHERE artifact_id=? OR channel_id=?",(rid,rid))
+    c.execute("DELETE FROM artifact_actions WHERE artifact_id=? OR input_channel_id=? OR output_channel_id=?",(rid,rid,rid))
     c.execute("DELETE FROM artifact_images WHERE artifact_id=?",(rid,))
     for table in ("shared_grants","shared_activity","shared_versions","shared_records","channel_schema_versions","shared_operations"):
         c.execute(f"DELETE FROM {table} WHERE resource_id=?",(rid,))

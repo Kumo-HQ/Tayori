@@ -157,6 +157,8 @@ def revoke_artifact_binding(artifact_id: str, alias: str, expected_revision: int
 
 def invalidate(c, rid, target=None):
     """Invalidate consent in the same transaction as ownership or source-read revocation."""
+    from .actions import invalidate as invalidate_actions
+    invalidate_actions(c,rid,target)
     if target is None:
         c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND (artifact_id=? OR channel_id=?)",(rid,rid))
     else:
