@@ -87,12 +87,14 @@ async def storage(request: Request):
         received = bytes(await obj.arrayBuffer())
         if received != data:
             raise RuntimeError("Binary round trip failed")
+        # The Workers binding wrapper converts Python lists and unwraps
+        # prepared statement proxies. Do not call to_js on those wrappers.
         # First check a successful batch, so an unsupported batch conversion
         # cannot accidentally count as an expected rollback in the next test.
-        await db.batch(to_js([
+        await db.batch([
             db.prepare("INSERT INTO probe VALUES (?, ?)").bind(key, digest),
             db.prepare("INSERT INTO probe VALUES (?, ?)").bind(second, digest),
-        ]))
+        ])
         total = await db.prepare("SELECT count(*) AS n FROM probe WHERE id IN (?, ?)").bind(key, second).first("n")
         if total != 2:
             raise RuntimeError("D1 batch did not write both records")
@@ -100,10 +102,10 @@ async def storage(request: Request):
         # Verify atomic rollback rather than assuming D1 acts like sqlite3.
         rolled_back = False
         try:
-            await db.batch(to_js([
+            await db.batch([
                 db.prepare("INSERT INTO probe VALUES (?, ?)").bind(key, digest),
                 db.prepare("INSERT INTO probe VALUES (?, ?)").bind(key, digest),
-            ]))
+            ])
         except Exception:
             rolled_back = True
         found = await db.prepare("SELECT count(*) AS n FROM probe WHERE id=?").bind(key).first("n")
