@@ -1,0 +1,18 @@
+{
+  "name": "tayori-compatibility-probe",
+  "main": "src/main.py",
+  "compatibility_date": "2026-12-18",
+  "compatibility_flags": ["python_workers"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "PROBE_DB",
+      "database_name": "tayori-local-probe",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "r2_buckets": [
+    {"binding": "PROBE_BUCKET", "bucket_name": "tayori-local-probe"}
+  ]
+}

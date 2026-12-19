@@ -36,6 +36,8 @@ Assistants can discover registered participants dynamically. Tool invocation and
 
 ## Self-host Tayori
 
+**Managed Cloudflare deployment (in development):** we are evaluating a serverless installation in the user's own Cloudflare account. The [deployment design](docs/cloudflare-deployment.md) and [local compatibility probe](deploy/cloudflare-probe/README.md) describe the work in progress. Docker is currently the supported installation method; the probe is not a production server. Once managed deployment passes end-to-end testing, this README will provide the installation button, authentication setup and upgrade guide.
+
 Clone the repository and configure a local deployment:
 
 ```bash
