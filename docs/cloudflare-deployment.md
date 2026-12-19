@@ -25,6 +25,18 @@ Tayori-operated relay, domain or shared credentials.
   pyodide-capnp-bin.edgeworker.net was unavailable in the development
   environment. The isolated probe and CI are intended to test actual runtime
   and storage compatibility before any production dependency change.
+- GitHub-hosted workerd successfully started the upgraded runtime and
+  returned the probe health/tool metadata; the initial R2 test failed because
+  arrayBuffer() already returned a Python memoryview. The probe now uses
+  bytes() directly and tests D1 successful batches as well as rollback.
+- The ASGI Workers adapter starts/stops lifespan on every request; the MCP
+  session manager is single-use. A per-request stateless MCP factory passed
+  initialize, repeated tools/list and synthetic tools/call under CPython
+  TestClient; the same HTTP requests are covered in the upgraded workerd CI.
+- The upgraded SDK rejects the existing testserver Host header (421). The
+  local existing backend regression run passed 37/38 tests. Configure exact
+  trusted deployment hosts/origins before adopting the new SDK; do not simply
+  disable DNS-rebinding protection.
 - D1 SQL supports SQLite syntax but not interactive BEGIN/COMMIT or WAL.
   It has a 2,000,000-byte row/BLOB limit, whereas existing attachments support
   10 MiB. A direct database substitution would break transactions and files.
@@ -38,8 +50,7 @@ Separate runtime-neutral business operations from platform I/O; keep Docker
 as an equal deployment target. Do not implement a pretend synchronous
 sqlite3 shim over async D1 or relax authorization to simplify the port.
 
-1. Run the isolated runtime/storage probe under workerd; test actual
-   MCP initialize, tools/list and calls through ASGI in a subsequent spike.
+1. Run the isolated runtime/storage and MCP HTTP probe under workerd.
    Upgrade dependency pins on a dedicated branch only after all existing
    regressions pass (including native file metadata, PKCE and DCR).
 2. Extract domain-level persistence operations and test their contracts,

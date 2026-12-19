@@ -1,6 +1,8 @@
 """Local-only compatibility experiment; not a production Tayori endpoint."""
 from fastapi import FastAPI
-from workers import asgi
+from workers import asgi, WorkerEntrypoint
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 import authlib
 import httpx
 import httpcore
@@ -10,18 +12,44 @@ import pydantic
 from mcp.server.fastmcp import FastMCP
 
 app = FastAPI()
-mcp = FastMCP("Tayori compatibility probe", stateless_http=True, json_response=True)
+def make_mcp():
+    mcp = FastMCP("Tayori compatibility probe", stateless_http=True, json_response=True)
+
+    @mcp.tool()
+    async def probe_file(file: dict) -> dict:
+        """Synthetic file parameter; does not transfer or store user files."""
+        return {"received": bool(file)}
+
+    @mcp._mcp_server.list_tools()
+    async def list_tools_with_metadata():
+        tools = await mcp.list_tools()
+        for tool in tools:
+            if tool.name == "probe_file":
+                tool.meta = {"openai/fileParams": ["file"]}
+        return tools
+
+    return mcp
 
 
-@mcp.tool()
-def probe_file(file: dict) -> dict:
-    """Synthetic file parameter; does not transfer or store user files."""
-    return {"received": bool(file)}
+def make_mcp_app():
+    # Workers starts and stops the ASGI lifespan for each HTTP request.
+    # FastMCP's session manager is single-use, so create a fresh stateless
+    # dispatcher per request, rather than restarting a used manager.
+    mcp = make_mcp()
+
+    @asynccontextmanager
+    async def lifespan(_):
+        async with mcp.session_manager.run():
+            yield
+
+    http = FastAPI(lifespan=lifespan)
+    http.mount("/", mcp.streamable_http_app())
+    return http
 
 
 @app.get("/health")
 async def health():
-    tools = await mcp.list_tools()
+    tools = await make_mcp().list_tools()
     for tool in tools:
         if tool.name == "probe_file":
             tool.meta = {"openai/fileParams": ["file"]}
@@ -45,6 +73,7 @@ import uuid
 async def storage(request: Request):
     env = request.scope["env"]
     key = str(uuid.uuid4())
+    second = key + "-second"
     data = b"tayori-probe\x00\xff" * 250_000
     digest = hashlib.sha256(data).hexdigest()
     db = env.PROBE_DB
@@ -55,9 +84,19 @@ async def storage(request: Request):
         obj = await bucket.get(key)
         if obj is None:
             raise RuntimeError("R2 object missing")
-        received = bytes((await obj.arrayBuffer()).to_py())
+        received = bytes(await obj.arrayBuffer())
         if received != data:
             raise RuntimeError("Binary round trip failed")
+        # First check a successful batch, so an unsupported batch conversion
+        # cannot accidentally count as an expected rollback in the next test.
+        await db.batch(to_js([
+            db.prepare("INSERT INTO probe VALUES (?, ?)").bind(key, digest),
+            db.prepare("INSERT INTO probe VALUES (?, ?)").bind(second, digest),
+        ]))
+        total = await db.prepare("SELECT count(*) AS n FROM probe WHERE id IN (?, ?)").bind(key, second).first("n")
+        if total != 2:
+            raise RuntimeError("D1 batch did not write both records")
+        await db.prepare("DELETE FROM probe WHERE id IN (?, ?)").bind(key, second).run()
         # Verify atomic rollback rather than assuming D1 acts like sqlite3.
         rolled_back = False
         try:
@@ -76,6 +115,9 @@ async def storage(request: Request):
             raise RuntimeError("D1 metadata round trip failed")
         return {"size": len(data), "sha256": digest, "d1_atomic_batch": True}
     finally:
-        await db.prepare("DELETE FROM probe WHERE id=?").bind(key).run()
+        await db.prepare("DELETE FROM probe WHERE id IN (?, ?)").bind(key, second).run()
         await bucket.delete(key)
-Default = asgi.entrypoint(app)
+class Default(WorkerEntrypoint):
+    async def fetch(self, request):
+        selected = make_mcp_app() if urlsplit(request.url).path == "/mcp" else app
+        return await asgi.fetch(selected, request, self.env, self.ctx)

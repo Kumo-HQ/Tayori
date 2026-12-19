@@ -19,10 +19,11 @@ python smoke.py
 
 The probe checks package imports, FastAPI request handling, FastMCP tool
 descriptor serialization (including the OpenAI file parameter metadata),
+real stateless MCP initialize, repeated tools/list and a synthetic tools/call,
 a synthetic raw binary larger than D1's row limit written to R2, and D1
 transaction rollback using a duplicate primary key. It uses generated data
-only and removes its test rows and objects. It does not validate the full MCP
-transport, OAuth, workspace permissions, or Tayori itself.
+only and removes its test rows and objects. It validates the synthetic MCP transport only, not OAuth, workspace
+permissions, or the complete Tayori application.
 
 Candidate dependency versions differ from the Docker requirements; never
 replace production pins without running the full Tayori regression suite.
