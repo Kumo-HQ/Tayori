@@ -9,7 +9,7 @@ from tayori.core.database import run
 from tayori.core.identity import identity, workspace
 from tayori.core.migrations import initialize_database
 from tayori.resources import service as r
-from tayori.artifacts import bindings as b, renderer, web, images
+from tayori.artifacts import bindings as b, renderer, web, images, thumbnails
 from tayori.attachments.storage import store_attachment, attachment_access, delete_unattached_file
 from tayori.attachments.service import get_attachment_download_urls
 import base64
@@ -42,6 +42,58 @@ class Artifacts(unittest.TestCase):
     def approve(self):
         identity.set("producer")
         return b.approve_artifact_binding(self.a,"metrics",1)
+
+    def test_thumbnail_manifest_and_route_authorization(self):
+        public="https://cdn.example.test/one.png"
+        live="https://cdn.example.test/two.png"
+        private="https://cdn.example.test/not-projected.png"
+        identity.set("producer")
+        r.publish_channel(self.ch,{"url":live,"private":private},1)
+        identity.set("creator")
+        b.bind_artifact_channel(self.a,"photos",self.ch,{"url":"url"})
+        source=f'<img data-tayori-thumbnail="{public}"><img data-tayori-thumbnail-field="photos.url"><img src="{private}"><script><img data-tayori-thumbnail="{private}"></script>'
+        r.update_artifact(self.a,source,0)
+        app=FastAPI()
+        current={"id":"alice"}
+        web.install(app,lambda request:current if current else None,lambda request:None,page)
+        client=TestClient(app)
+        path=f"/dashboard/artifact/{self.a}"
+        self.assertEqual(set(client.get(path+"/state").json()["thumbnails"]),{public})
+        identity.set("producer")
+        b.approve_artifact_binding(self.a,"photos",1)
+        refs=client.get(path+"/state").json()["thumbnails"]
+        self.assertEqual(set(refs),{public,live})
+        png=b"\x89PNG\r\n\x1a\nexample"
+        with patch.object(thumbnails,"fetch_preview",return_value=(png,"image/png")) as fetch:
+            self.assertEqual(client.get(path+"/thumbnail/"+refs[live]).content,png)
+            response=client.get(path+"/thumbnail/"+refs[live])
+            self.assertEqual(response.headers["cache-control"],"no-store")
+            self.assertEqual(response.headers["content-type"],"image/png")
+            self.assertEqual(fetch.await_count,1)
+            self.assertEqual(client.get(path+"/thumbnail/"+"0"*64).status_code,404)
+            current["id"]="bob"
+            self.assertEqual(client.get(path+"/thumbnail/"+refs[live]).status_code,404)
+            current["id"]="alice"
+            b.revoke_artifact_binding(self.a,"photos",2)
+            self.assertEqual(client.get(path+"/thumbnail/"+refs[live]).status_code,404)
+            identity.set("creator")
+            r.update_artifact(self.a,"<p>Removed</p>",1)
+            self.assertEqual(client.get(path+"/thumbnail/"+refs[public]).status_code,404)
+            current.clear()
+            self.assertEqual(client.get(path+"/thumbnail/"+refs[live]).status_code,401)
+
+    def test_thumbnail_collection_and_policy(self):
+        source='<div data-tayori-repeat="photos.items"><template><img data-tayori-thumbnail-field="item.url"></template></div><img data-tayori-thumbnail="file:///etc/passwd"><img data-tayori-thumbnail="http://foo.test/"><img data-tayori-thumbnail-field="unapproved.url">'
+        urls=[f"https://cdn.example.test/{i}.png" for i in range(25)]
+        data={"photos":{"status":"ready","data":{"items":[{"url":u} for u in urls]}},"unapproved":{"status":"unavailable","data":{"url":"https://private.test/a.png"}}}
+        with patch.dict(os.environ,{"HOSTED_FILE_POLICY":"public"}):
+            self.assertEqual(set(thumbnails.manifest(source,data)),set(urls[:20]))
+        with patch.dict(os.environ,{"HOSTED_FILE_POLICY":"strict","HOSTED_FILE_DOMAINS":"other.test"}):
+            self.assertEqual(thumbnails.manifest(source,data),{})
+        with patch.dict(os.environ,{"HOSTED_FILE_POLICY":"trusted"}):
+            self.assertEqual(thumbnails.public_mode(),"public")
+        self.assertIn("img-src blob:",renderer.document(source))
+        self.assertIn("connect-src &#x27;none&#x27;",renderer.document(source))
 
     def test_schema_binding_discovery_and_compatibility(self):
         schema={"type":"object","properties":{"system":{"type":"object","properties":{"cpu":{"type":"number"},"secret":{"type":"string"}}}}}
@@ -231,6 +283,47 @@ class Artifacts(unittest.TestCase):
         self.assertEqual(client.post("/dashboard/artifact-binding",data=payload).status_code,403)
         self.assertEqual(client.post("/dashboard/artifact-binding",data=payload,headers={"Origin":"http://testserver"},follow_redirects=False).status_code,303)
         self.assertIsNone(client.get(url+"/state?known_version=1").json()["bindings"]["metrics"]["data"])
+
+class ThumbnailFetch(unittest.IsolatedAsyncioTestCase):
+    async def test_cache_limits_and_expiry(self):
+        url="https://cdn.example.test/cache.png"
+        cache=__import__("collections").OrderedDict()
+        with patch.object(thumbnails,"_cache",cache), patch.object(thumbnails,"CACHE_ENTRIES",2), patch.object(thumbnails,"CACHE_BYTES",4), patch.object(thumbnails,"fetch_preview",return_value=(b"abc","image/png")) as fetch:
+            await thumbnails.preview("scope","a",url)
+            await thumbnails.preview("scope","a",url)
+            self.assertEqual(fetch.await_count,1)
+            await thumbnails.preview("scope","b",url)
+            self.assertEqual(len(cache),1)
+            await thumbnails.preview("scope","a",url)
+            self.assertEqual(fetch.await_count,3)
+            # Expired values never survive a subsequent lookup.
+            with patch.object(thumbnails.time,"monotonic",return_value=10**12):
+                await thumbnails.preview("scope","a",url)
+            self.assertEqual(fetch.await_count,4)
+
+    async def test_raster_limits_and_redirect_policy(self):
+        import httpx
+        png=b"\x89PNG\r\n\x1a\nexample"
+        responses=[]
+        def handler(request):
+            return responses.pop(0)
+        transport=httpx.MockTransport(handler)
+        with patch.dict(os.environ,{"HOSTED_FILE_POLICY":"public"}), patch.object(thumbnails,"PinnedTransport",return_value=transport) as pinned:
+            responses.append(httpx.Response(200,headers={"content-type":"image/png"},stream=httpx.ByteStream(png)))
+            self.assertEqual(await thumbnails.fetch_preview("https://cdn.example.test/image.png"),(png,"image/png"))
+            pinned.assert_called_with("cdn.example.test","public")
+            for response in (
+                httpx.Response(200,headers={"content-type":"text/html"},stream=httpx.ByteStream(b"<html>")),
+                httpx.Response(200,headers={"content-type":"image/png"},stream=httpx.ByteStream(b"<svg>")),
+                httpx.Response(200,headers={"content-type":"image/png"},stream=httpx.ByteStream(png+b"x"*thumbnails.MAX_BYTES)),
+                httpx.Response(302,headers={"location":"http://127.0.0.1/image.png"}),
+            ):
+                responses.append(response)
+                with self.assertRaises(ValueError):
+                    await thumbnails.fetch_preview("https://cdn.example.test/image.png")
+            responses.extend([httpx.Response(302,headers={"location":"https://next.example.test/p.png"}),httpx.Response(200,headers={"content-type":"image/png"},stream=httpx.ByteStream(png))])
+            self.assertEqual(await thumbnails.fetch_preview("https://cdn.example.test/image.png"),(png,"image/png"))
+            pinned.assert_called_with("next.example.test","public")
 
 if __name__=="__main__":
     unittest.main()

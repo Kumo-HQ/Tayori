@@ -15,7 +15,7 @@ from tayori.core.database import run
 from tayori.core.identity import identity, workspace
 from tayori.core.migrations import initialize_database
 from tayori.resources import service as r
-from tayori.artifacts import web, bindings as b, images, actions
+from tayori.artifacts import web, bindings as b, images, actions, thumbnails
 from tayori.attachments.storage import store_attachment
 import base64
 from tayori.web.views import page
@@ -40,12 +40,12 @@ class LiveBrowser(unittest.TestCase):
             try:
                 a=r.create_artifact("Home lab")["id"]
                 ch=r.create_channel("Metrics",schema={"type":"object","properties":{"cpu":{"type":"number"},"label":{"type":"string"}},"required":["cpu","label"]})["id"]
-                col=r.create_channel("Events","collection",schema={"type":"object","properties":{"title":{"type":"string"}},"required":["title"]})["id"]
+                col=r.create_channel("Events","collection",schema={"type":"object","properties":{"title":{"type":"string"},"thumbnail_url":{"type":"string"}},"required":["title"]})["id"]
                 r.grant_access(a,"editor","editor")
                 r.grant_access(ch,"producer","contributor")
                 r.grant_access(col,"producer","contributor")
                 b.bind_artifact_channel(a,"metrics",ch,{"cpu":"cpu","label":"label"})
-                b.bind_artifact_channel(a,"events",col,{"title":"title"})
+                b.bind_artifact_channel(a,"events",col,{"title":"title","thumbnail_url":"thumbnail_url"})
                 source='''<style>
                 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
                 .card{padding:20px;border:1px solid #7891aa55;border-radius:14px;background:#7891aa12}
@@ -53,7 +53,7 @@ class LiveBrowser(unittest.TestCase):
                 </style><style>.remote{background-image:url("https://blocked.invalid/pixel")}</style><h1>Home lab</h1><div class="cards"><section class="card"><h2>CPU usage</h2>
                 <span class="metric" id="cpu" data-tayori-text="metrics.cpu"></span>%
                 <progress data-tayori-value="metrics.cpu" max="100"></progress><p id="label" data-tayori-text="metrics.label"></p></section>
-                <section class="card"><h2>Recent events</h2><ul id="events" data-tayori-repeat="events.items"><template><li data-tayori-text="item.title"></li></template></ul></section></div>
+                <section class="card"><h2>Recent events</h2><ul id="events" data-tayori-repeat="events.items"><template><li><span data-tayori-text="item.title"></span><img data-tayori-thumbnail-field="item.thumbnail_url" width="32" height="32" alt="Event preview"></li></template></ul></section></div>
                 <script>parent.__unsafe=true</script><img src="https://blocked.invalid/image" onerror="parent.__unsafe=true"><div class="remote"></div>'''
                 png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf0sAAAAASUVORK5CYII=")
                 aid=store_attachment("chart.png","image/png",png)["id"]
@@ -63,10 +63,17 @@ class LiveBrowser(unittest.TestCase):
                 action=actions.bind_artifact_action(a,"poll",questions)
                 source+='<div data-tayori-action="poll"></div>'
                 source+=f'<img id="chart" data-tayori-image="{aid}" alt="Chart">'
+                remote="https://cdn.example.test/preview.png"
+                source+=f'<img id="remote-thumbnail" data-tayori-thumbnail="{remote}" width="80" height="80" alt="Public preview">'
+                offscreen="https://cdn.example.test/offscreen.png"
+                source+=f'<div style="margin-top:5000px"><img id="offscreen-thumbnail" data-tayori-thumbnail="{offscreen}" width="80" height="80"></div>'
+                remote_fetch=patch.object(thumbnails,"fetch_preview",return_value=(png,"image/png"))
+                mocked_fetch=remote_fetch.start()
+                self.addCleanup(remote_fetch.stop)
                 r.update_artifact(a,source,0)
                 identity.set("producer")
                 r.publish_channel(ch,{"cpu":23,"label":"<img src=x onerror=alert(1)>"},0)
-                r.publish_channel_records(col,{"1":{"title":"First event"}},"batch1")
+                r.publish_channel_records(col,{"1":{"title":"First event","thumbnail_url":"https://cdn.example.test/one.png"}},"batch1")
                 app=FastAPI()
                 web.install(app,lambda request:{"id":"test"},lambda request:None,page)
                 from tayori.web.views import dashboard
@@ -96,14 +103,22 @@ class LiveBrowser(unittest.TestCase):
                         try:
                             screen=browser.new_page(viewport={"width":1200,"height":820})
                             external=[]
-                            screen.on("request",lambda req:external.append(req.url) if "blocked.invalid" in req.url else None)
+                            screen.on("request",lambda req:external.append(req.url) if "blocked.invalid" in req.url or "cdn.example.test" in req.url else None)
                             screen.goto(f"http://127.0.0.1:{port}/dashboard/artifact/{a}")
                             frame=screen.frame_locator("#artifact-frame")
                             expect(frame.locator("#cpu")).to_have_text("23",timeout=10000)
                             expect(frame.locator("#chart")).to_have_attribute("src",__import__("re").compile(r"^blob:"),timeout=10000)
+                            frame.locator("#remote-thumbnail").scroll_into_view_if_needed()
+                            expect(frame.locator("#remote-thumbnail")).to_have_js_property("naturalWidth",1,timeout=10000)
+                            expect(frame.locator("#remote-thumbnail")).to_have_attribute("src",__import__("re").compile(r"^blob:"))
+                            self.assertNotIn(offscreen,[call.args[0] for call in mocked_fetch.await_args_list])
+                            frame.locator("#offscreen-thumbnail").scroll_into_view_if_needed()
+                            expect(frame.locator("#offscreen-thumbnail")).to_have_js_property("naturalWidth",1,timeout=10000)
                             expect(frame.locator("#chart")).to_have_js_property("naturalWidth",1,timeout=10000)
                             expect(frame.locator("#cpu")).to_have_css("font-size","36px")
-                            expect(frame.locator("#events li")).to_have_text("First event")
+                            expect(frame.locator("#events li span")).to_have_text("First event")
+                            frame.locator("#events li img").scroll_into_view_if_needed()
+                            expect(frame.locator("#events li img")).to_have_js_property("naturalWidth",1,timeout=10000)
                             expect(frame.get_by_role("button",name="Yes",exact=True)).to_be_enabled()
                             screen.once("dialog",lambda dialog:dialog.dismiss())
                             frame.get_by_role("button",name="Yes",exact=True).click()
@@ -133,9 +148,10 @@ class LiveBrowser(unittest.TestCase):
                             self.assertGreater(screen.locator("#artifact-frame").bounding_box()["width"],1100)
                             identity.set("producer")
                             r.publish_channel(ch,{"cpu":71,"label":"Updated"},1)
-                            r.publish_channel_records(col,{"2":{"title":"Second event"}},"batch2")
+                            r.publish_channel_records(col,{"2":{"title":"Second event","thumbnail_url":"https://cdn.example.test/two.png"}},"batch2")
                             expect(frame.locator("#cpu")).to_have_text("71",timeout=10000)
-                            expect(frame.locator("#events li").first).to_have_text("Second event")
+                            expect(frame.locator("#events li span").first).to_have_text("Second event")
+                            expect(frame.locator("#events li img").first).to_have_js_property("naturalWidth",1,timeout=10000)
                             self.assertTrue(frame.locator("body").evaluate("el=>window.__sameDocument"))
                             screen.get_by_role("button",name="Exit fullscreen").click()
                             expect(screen.locator("#artifact-presentation")).not_to_have_class("is-expanded")

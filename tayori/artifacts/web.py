@@ -6,7 +6,7 @@ from urllib.parse import parse_qs
 from fastapi import Request, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from ..resources import service as r
-from . import bindings, renderer, images, actions
+from . import bindings, renderer, images, actions, thumbnails
 
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"}
 
@@ -54,14 +54,33 @@ VIEWER_JS = r"""
      event.preventDefault();expanded(false);fullscreen.focus();
    }
  });
+ let thumbnailRefs={}, thumbnailAssets=new Map(), thumbnailPending=new Set();
  let version=-1, etag='', latest={}, choices={}, submitting=false, assets=Object.create(null), loaded=false, stopped=false, timer, active=false, liveLabel='Live';
  const send=()=>{if(loaded && frame.contentWindow) frame.contentWindow.postMessage({
-   type:'tayori:artifact-data',bindings:latest,actions:choices,artifactRevision:version,images:assets,theme:document.documentElement.dataset.theme
+   type:'tayori:artifact-data',bindings:latest,actions:choices,artifactRevision:version,images:assets,thumbnails:thumbnailRefs,theme:document.documentElement.dataset.theme
  },'*')};
  frame.addEventListener('load',()=>{loaded=true;send()});
  new MutationObserver(send).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
  window.addEventListener('message',async event=>{
-   if(event.source!==frame.contentWindow || event.origin!=='null' || !event.data || event.data.type!=='tayori:artifact-action' || submitting || stopped || !loaded)return;
+   if(event.source!==frame.contentWindow || event.origin!=='null' || !event.data || stopped || !loaded)return;
+   if(event.data.type==='tayori:thumbnail-request'){
+     const key=event.data.key;
+     if(typeof key!=='string' || !/^[a-f0-9]{64}$/.test(key) || !Object.values(thumbnailRefs).includes(key))return;
+     const target=frame.contentWindow;
+     const deliver=blob=>{if(!stopped && loaded && Object.values(thumbnailRefs).includes(key))
+       target.postMessage({type:'tayori:thumbnail-result',key,blob},'*')};
+     if(thumbnailAssets.has(key)){deliver(thumbnailAssets.get(key));return;}
+     if(thumbnailPending.has(key))return;
+     thumbnailPending.add(key);
+     try{
+       const response=await fetch(url.replace(/\/state$/,'/thumbnail/')+key,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});
+       const blob=response.ok?await response.blob():null;
+       if(blob && Object.values(thumbnailRefs).includes(key))thumbnailAssets.set(key,blob);
+       deliver(blob);
+     }catch{deliver(null)}finally{thumbnailPending.delete(key);}
+     return;
+   }
+   if(event.data.type!=='tayori:artifact-action' || submitting)return;
    const m=event.data;
    const b=Object.prototype.hasOwnProperty.call(choices,m.alias)?choices[m.alias]:null;
    const q=b?.questions?.find(q=>q.question_id===m.question_id && q.question_revision===m.question_revision);
@@ -84,11 +103,13 @@ VIEWER_JS = r"""
    if(document.hidden){active=false;schedule();return;}
    try{
      const res=await fetch(url+'?known_version='+version,{credentials:'same-origin',cache:'no-store',headers:etag?{'If-None-Match':etag}:{},signal:AbortSignal.timeout(10000)});
-     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};choices={};assets=Object.create(null);stopped=true;status.textContent='Artifact unavailable or access revoked.';return;}
+     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();stopped=true;status.textContent='Artifact unavailable or access revoked.';return;}
      if(res.status===304){status.textContent=liveLabel;return;}
      if(!res.ok)throw Error('Refresh failed');
      const state=await res.json();
      latest=state.bindings;choices=state.actions||{};
+     thumbnailRefs=state.thumbnails||{};
+     for(const key of thumbnailAssets.keys())if(!Object.values(thumbnailRefs).includes(key))thumbnailAssets.delete(key);
      const incoming=Object.create(null);
      for(const image of state.images || []){
        if(!/^[0-9a-f-]{36}$/.test(image.id))continue;
@@ -108,11 +129,11 @@ VIEWER_JS = r"""
      const unavailable=Object.values(latest).some(b=>b.status==='unavailable');
      liveLabel=unavailable?'Live · Some bindings unavailable':'Live';status.textContent=liveLabel;
    }catch{
-     latest={};choices={};assets=Object.create(null);send();etag='';status.textContent='Connection interrupted · Retrying';
+     latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();send();etag='';status.textContent='Connection interrupted · Retrying';
    }finally{active=false;schedule();}
  }
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){clearTimeout(timer);refresh()}});
- window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);latest={};choices={};assets=Object.create(null);frame.srcdoc=''});
+ window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();frame.srcdoc=''});
  window.addEventListener('pageshow',()=>{if(stopped){stopped=false;version=-1;etag='';refresh()}});
  refresh();
 })();
@@ -123,10 +144,12 @@ def state(scope, artifact_id, known_version):
         a=r.resource(c,scope,artifact_id)
         if a["kind"]!="artifact": raise ValueError("Artifact not available")
         payload={"version":a["version"],"bindings":bindings.data(c,a),"actions":actions.data(c,a),"images":images.metadata(c,artifact_id)}
+        rev=r.read_version(c,a,"owner",None)["revision"]
+        source=rev["value"] if rev else ""
+        payload["thumbnails"]=thumbnails.manifest(source,payload["bindings"])
         etag='"'+hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()+'"'
         if a["version"]!=known_version:
-            rev=r.read_version(c,a,"owner",None)["revision"]
-            payload["document"]=renderer.document(rev["value"] if rev else "")
+            payload["document"]=renderer.document(source)
         return payload,etag
 
 def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), action_hubs=()):
@@ -286,6 +309,27 @@ def install(app,current,origin,page):
             from ..core.config import INLINE_IMAGE_TYPES
             if not row or row["mime_type"] not in INLINE_IMAGE_TYPES: raise HTTPException(404)
             return Response(row["data"],media_type=row["mime_type"],headers=HEADERS|{"Content-Security-Policy":"default-src 'none'; sandbox"})
+
+    @app.get("/dashboard/artifact/{artifact_id}/thumbnail/{key}")
+    async def get_thumbnail(request:Request,artifact_id:str,key:str):
+        user=current(request)
+        if not user: raise HTTPException(401)
+        def authorized_url():
+            with r.transaction() as c:
+                a=r.resource(c,user["id"],artifact_id)
+                if a["kind"]!="artifact": raise ValueError("Artifact not available")
+                rev=r.read_version(c,a,"owner",None)["revision"]
+                refs=thumbnails.manifest(rev["value"] if rev else "",bindings.data(c,a))
+                return next((url for url,token in refs.items() if token==key),None)
+        try:
+            url=authorized_url()
+            if not url: raise ValueError("Thumbnail not available")
+            result=await thumbnails.preview(user["id"],artifact_id,url)
+            if not result or authorized_url()!=url: raise ValueError("Thumbnail not available")
+        except ValueError:
+            raise HTTPException(404,"Thumbnail not available") from None
+        data,mime=result
+        return Response(data,media_type=mime,headers=HEADERS|{"Content-Security-Policy":"default-src 'none'; sandbox"})
 
     @app.post("/dashboard/artifact/{artifact_id}/action")
     async def submit_action(request:Request,artifact_id:str):

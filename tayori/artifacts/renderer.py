@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 ALLOWED = frozenset("main section article aside header footer nav div span p h1 h2 h3 h4 h5 h6 strong b em i u s small mark sub sup blockquote pre code ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td figure figcaption details summary hr br img progress meter template".split())
 VOID = frozenset(("hr","br","img","col"))
 DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea title noembed noframes plaintext select button form audio video canvas".split())
-ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image data-tayori-image-field data-tayori-action".split())
+ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image data-tayori-image-field data-tayori-thumbnail data-tayori-thumbnail-field data-tayori-action".split())
 IMAGE_ID = re.compile(r"[0-9a-f-]{36}\Z")
 
 def safe_css(css):
@@ -53,7 +53,7 @@ class Template(HTMLParser):
         safe={}
         for k,v in attrs:
             if k in ATTR and v is not None and (k!="style" or safe_css(v)): safe[k]=v
-        if tag=="img" and not (IMAGE_ID.fullmatch(safe.get("data-tayori-image","")) or safe.get("data-tayori-image-field")): return
+        if tag=="img" and not (IMAGE_ID.fullmatch(safe.get("data-tayori-image","")) or safe.get("data-tayori-image-field") or safe.get("data-tayori-thumbnail") or safe.get("data-tayori-thumbnail-field")): return
         self.output.append("<"+tag+"".join(" "+k+'="'+html.escape(v,quote=True)+'"' for k,v in safe.items())+">")
         if tag not in VOID: self.stack.append(tag)
 
@@ -113,7 +113,41 @@ RUNTIME = r"""
     const template = [...host.children].find(e=>e.tagName==='TEMPLATE');
     if (template) repeaters.set(host,template.content.cloneNode(true));
   }
+  const thumbnails = new Map();
+  let thumbnailRefs = Object.create(null);
+  const pending = new Set();
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const el = entry.target;
+      observer.unobserve(el);
+      const key = el.dataset.thumbnailKey;
+      if (key && !pending.has(key) && !thumbnails.has(key)) {
+        pending.add(key);
+        parent.postMessage({type:'tayori:thumbnail-request',key},'*');
+      }
+    }
+  }, {rootMargin:'100px'});
+  function fillThumbnails(node, values) {
+    for (const el of elements(node,'img[data-tayori-thumbnail],img[data-tayori-thumbnail-field]')) {
+      const field=el.getAttribute('data-tayori-thumbnail-field');
+      const url=field ? path(values,field) : el.getAttribute('data-tayori-thumbnail');
+      const key=typeof url==='string' && own(thumbnailRefs,url) ? thumbnailRefs[url] : '';
+      el.dataset.thumbnailKey=key;
+      el.removeAttribute('src');
+      el.loading='lazy';
+    }
+  }
+  function showThumbnails() {
+    observer.disconnect();
+    for (const el of elements(root,'img[data-thumbnail-key]')) {
+      const key=el.dataset.thumbnailKey;
+      if (thumbnails.has(key)) el.src=thumbnails.get(key);
+      else if(key) observer.observe(el);
+    }
+  }
   function fillImages(node, values) {
+    fillThumbnails(node,values);
     for (const el of elements(node,'img[data-tayori-image-field]')) {
       const id=path(values,el.getAttribute('data-tayori-image-field'));
       if(typeof id==='string' && /^[0-9a-f-]{36}$/.test(id)) el.setAttribute('data-tayori-image',id);
@@ -170,7 +204,24 @@ RUNTIME = r"""
     for(const host of actionViews.keys())if(!host.isConnected)actionViews.delete(host);
   }
   window.addEventListener('message',event=>{
-    if(event.source!==parent || !event.data || event.data.type!=='tayori:artifact-data') return;
+    if(event.source!==parent || !event.data) return;
+    if(event.data.type==='tayori:thumbnail-result'){
+      const {key,blob}=event.data;
+      if(!(blob instanceof Blob)){
+        setTimeout(()=>{pending.delete(key);showThumbnails();},30000);
+        return;
+      }
+      pending.delete(key);
+      if(Object.values(thumbnailRefs).includes(key) && blob instanceof Blob && !thumbnails.has(key)){
+        thumbnails.set(key,URL.createObjectURL(blob));showThumbnails();
+      }
+      return;
+    }
+    if(event.data.type!=='tayori:artifact-data')return;
+    thumbnailRefs=event.data.thumbnails || {};
+    const allowed=new Set(Object.values(thumbnailRefs));
+    for(const [key,url] of thumbnails)if(!allowed.has(key)){URL.revokeObjectURL(url);thumbnails.delete(key);}
+    for(const key of pending)if(!allowed.has(key))pending.delete(key);
     const values=Object.create(null);
     for (const [alias, binding] of Object.entries(event.data.bindings || {})) {
       if (binding.status==='ready' || binding.status==='empty') values[alias]=binding.data;
@@ -199,6 +250,7 @@ RUNTIME = r"""
       }
     }
     updateImages(event.data.images || {});
+    showThumbnails();
     renderActions(event.data.actions || {},event.data.artifactRevision);
     document.documentElement.dataset.theme=event.data.theme==='dark'?'dark':'light';
   });
@@ -218,7 +270,7 @@ def document(source):
             "<style>:root{color-scheme:light dark;--ink:#263b50;--surface:#f5f8fb;--accent:#315f91}"
             ":root[data-theme=dark]{color-scheme:dark;--ink:#dce7f5;--surface:#182635;--accent:#a6c8ef}"
             "html{background:var(--surface);color:var(--ink)}body{margin:0;padding:20px;font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}"
-            "*,*::before,*::after{box-sizing:border-box}img{max-width:100%;height:auto}table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left}progress,meter{max-width:100%;accent-color:var(--accent)}"
+            "*,*::before,*::after{box-sizing:border-box}img{max-width:100%;height:auto}img[data-thumbnail-key]{min-height:1px;min-width:1px}table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left}progress,meter{max-width:100%;accent-color:var(--accent)}"
             ".tayori-question{margin:12px 0;padding:16px;border:1px solid var(--accent);border-radius:12px}.tayori-question p{margin:0 0 12px}.tayori-choices{display:flex;flex-wrap:wrap;gap:8px}.tayori-choices button{font:inherit;color:var(--surface);background:var(--accent);border:1px solid var(--accent);border-radius:8px;min-height:44px;padding:8px 18px;cursor:pointer}.tayori-choices button:disabled{opacity:.65;cursor:default}.tayori-choices button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}.tayori-question small{display:block;margin-top:8px}"
             +css+"</style></head><body>"+(body or "<p>No artifact source yet. Ask an authorized agent to create a dashboard.</p>")
             +"<script nonce=\""+nonce+"\">"+RUNTIME+"</script></body></html>")
