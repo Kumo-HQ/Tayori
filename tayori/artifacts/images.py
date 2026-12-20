@@ -11,7 +11,7 @@ def metadata(c, artifact_id):
         WHERE i.artifact_id=? ORDER BY a.id""",(artifact_id,))]
 
 def link_artifact_image(artifact_id: str, attachment_id: str) -> dict:
-    """Artifact owner: explicitly share an authorized uploaded raster image with all current/future artifact viewers. Use <img data-tayori-image="ATTACHMENT_ID" alt="..."> in source. No Base64 or expiring URL in HTML."""
+    """Artifact owner: explicitly share an authorized uploaded raster image with all current/future artifact viewers. Use <img data-tayori-image="ATTACHMENT_ID" alt="..."> in source. For projected attachment IDs use data-tayori-image-field with the bound scalar path; each image still requires an explicit link. No local file paths, Base64 or expiring URL in HTML."""
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
         a=r.require(c,scope,artifact_id,actor,4,"artifact")
