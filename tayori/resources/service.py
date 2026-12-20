@@ -362,7 +362,18 @@ def update_artifact(artifact_id: str, html: str, expected_version: int) -> dict:
     raw=encode(html)
     with transaction(True) as c:
         scope,actor=principal(c)
-        return write_version(c,require(c,scope,artifact_id,actor,3,"artifact"),actor,raw,expected_version)
+        artifact=require(c,scope,artifact_id,actor,3,"artifact")
+        result=write_version(c,artifact,actor,raw,expected_version)
+        from ..artifacts.guidance import binding_warnings
+        from ..artifacts import bindings, actions
+        data_status={alias: "approved" if value["status"] in ("ready","empty") else "unavailable"
+                     for alias,value in bindings.data(c,artifact).items()}
+        action_status={alias: "approved" if value["status"]=="ready" else "unavailable"
+                       for alias,value in actions.data(c,artifact).items()}
+        warnings=binding_warnings(html,data_status,action_status)
+        if warnings:
+            result["warnings"]=warnings
+        return result
 
 def _delete_resource(c,r,actor,admin=False):
     """Delete only the selected resource. A hub is a grouping, not a data owner."""
