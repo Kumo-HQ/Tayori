@@ -145,7 +145,7 @@ def list_resources(kind: Kind | None = None, hub_id: str | None = None) -> list[
         return result
 
 def create_hub(title: str) -> dict:
-    """Create a private Tayori Data Hub. Your authenticated participant becomes its owner."""
+    """Create a private Tayori Data Hub. Your authenticated participant becomes its owner. When creating a hub for an artifact, publish structured data to its channels and bind the relevant authorized channels rather than hardcoding records."""
     return create("hub",title)
 
 def create_channel(title: str, mode: Literal["snapshot","collection"]="snapshot", hub_id: str | None=None, schema: dict[str,Any] | None=None) -> dict:
@@ -154,7 +154,7 @@ def create_channel(title: str, mode: Literal["snapshot","collection"]="snapshot"
     return create("channel",title,mode,hub_id,schema)
 
 def create_artifact(title: str) -> dict:
-    """Create a private shared artifact owned by you. Open its view_url in Tayori. Save responsive declarative HTML/CSS with update_artifact; use approved channel bindings for live values. Design for narrow mobile, desktop, and fullscreen viewports rather than a fixed canvas unless explicitly requested."""
+    """Create a private shared artifact owned by you. Open its view_url in Tayori. Save responsive declarative HTML/CSS with update_artifact; use approved channel bindings for live values. Design for narrow mobile, desktop, and fullscreen viewports rather than a fixed canvas unless explicitly requested. Discover relevant channels first; automatically bind clearly related authorized data, or ask if the relationship or sharing scope is unclear."""
     return create("artifact",title)
 
 def permissions(c,r):
@@ -357,7 +357,7 @@ def get_artifact(artifact_id: str, version: int | None=None) -> dict:
         return read_version(c,r,effective(c,r,actor),version)
 
 def update_artifact(artifact_id: str, html: str, expected_version: int) -> dict:
-    """Save a new HTML source revision as an editor or owner. Use expected_version to avoid overwriting another agent's changes. The native view updates automatically. Use declarative HTML/CSS (no custom scripts or external URLs) and data-tayori-text / data-tayori-repeat for live projections. Default to responsive dashboard layouts: fluid width, mobile-first grid/flex with wrapping, readable text, flexible images, and media queries when needed. Fill the available viewport in fullscreen, avoid fixed-width/fixed-height outer canvases and page-level horizontal overflow, and keep content scrollable vertically. Preserve intentional fixed-size designs when explicitly requested."""
+    """Save a new HTML source revision as an editor or owner. Use expected_version to avoid overwriting another agent's changes. The native view updates automatically. Use declarative HTML/CSS (no custom scripts or external URLs) and data-tayori-text / data-tayori-repeat for live projections. Default to responsive dashboard layouts: fluid width, mobile-first grid/flex with wrapping, readable text, flexible images, and media queries when needed. Fill the available viewport in fullscreen, avoid fixed-width/fixed-height outer canvases and page-level horizontal overflow, and keep content scrollable vertically. Preserve intentional fixed-size designs when explicitly requested. Keep live business data in channels rather than HTML. Inspect bindings and actions before saving and verify approved projections with get_artifact_data afterwards; report missing or pending bindings instead of substituting static data."""
     reject(html)
     raw=encode(html)
     with transaction(True) as c:
