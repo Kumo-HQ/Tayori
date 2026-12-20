@@ -366,10 +366,14 @@ def update_artifact(artifact_id: str, html: str, expected_version: int) -> dict:
         result=write_version(c,artifact,actor,raw,expected_version)
         from ..artifacts.guidance import binding_warnings
         from ..artifacts import bindings, actions
-        data_status={alias: "approved" if value["status"] in ("ready","empty") else "unavailable"
-                     for alias,value in bindings.data(c,artifact).items()}
-        action_status={alias: "approved" if value["status"]=="ready" else "unavailable"
-                       for alias,value in actions.data(c,artifact).items()}
+        data_status={}
+        for binding in c.execute("SELECT * FROM artifact_bindings WHERE artifact_id=?", (artifact_id,)):
+            channel=resource(c,scope,binding["channel_id"])
+            data_status[binding["alias"]]="approved" if bindings.available(c,artifact,channel,binding) else "unavailable"
+        action_status={}
+        for action in c.execute("SELECT * FROM artifact_actions WHERE artifact_id=?", (artifact_id,)):
+            a,i,o=actions.parties(c,scope,action)
+            action_status[action["alias"]]="approved" if actions.available(c,a,i,o,action) else "unavailable"
         warnings=binding_warnings(html,data_status,action_status)
         if warnings:
             result["warnings"]=warnings
