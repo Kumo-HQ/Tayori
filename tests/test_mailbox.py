@@ -574,7 +574,7 @@ class ResourceBrowser(unittest.TestCase):
             self.assertNotIn("<script>not executable</script>",page.text)
             self.assertEqual(client.get("/dashboard/resource-activity/"+rid).status_code,200)
             url="/dashboard/artifact/"+rid
-            self.assertIn("sandbox='allow-scripts'",client.get(url).text)
+            self.assertIn("sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox'",client.get(url).text)
             self.assertEqual(client.get(url+"/state").status_code,200)
             delete_url="/dashboard/resources/delete"
             payload={"resource_id":artifact["id"],"confirm":"yes"}
