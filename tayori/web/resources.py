@@ -88,7 +88,7 @@ def create_form(kind, entries, directory):
         <div class='profile-actions'><button type='submit'>{PLUS} Create {label.lower()}</button></div></form></div></details>"""
 
 def role_help():
-    return "<details class='resource-role-help'><summary>Permission guide</summary><p><strong>Viewer</strong> reads · <strong>Contributor</strong> publishes data · <strong>Editor</strong> also edits artifacts · <strong>Assigner</strong> also manages lower roles, not owners, other assigners, or user-managed grants.</p></details>"
+    return "<details class='resource-role-help'><summary>Permission guide</summary><p><strong>Viewer</strong> reads · <strong>Contributor</strong> publishes data · <strong>Editor</strong> also edits artifacts, links own uploads and unlinks images · <strong>Assigner</strong> also manages lower roles, not owners, other assigners, or user-managed grants.</p></details>"
 
 TRASH = """<svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v6m4-6v6'/></svg>"""
 

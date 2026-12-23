@@ -262,6 +262,61 @@ class Artifacts(unittest.TestCase):
         identity.set("viewer")
         with self.assertRaises(ValueError): get_attachment_download_urls([aid])
 
+    def test_editor_attachment_management_and_privacy(self):
+        png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf0sAAAAASUVORK5CYII=")
+        r.grant_access(self.a,"editor","editor")
+        r.grant_access(self.a,"viewer","viewer")
+        r.grant_access(self.a,"producer","contributor")
+        other=r.create_artifact("Restricted source")["id"]
+        original=store_attachment("private.png","image/png",png)["id"]
+        images.link_artifact_image(other,original)
+        r.grant_access(other,"editor","viewer")
+        identity.set("editor")
+        own=store_attachment("editor.png","image/png",png)["id"]
+        self.assertEqual(images.link_artifact_image(self.a,own)["id"],own)
+        self.assertEqual(images.link_artifact_image(self.a,own)["id"],own)
+        r.update_artifact(self.a,f'<img data-tayori-image="{own}">',0)
+        self.assertEqual(web.state("alice",self.a,-1)[0]["images"][0]["id"],own)
+        # The editor can read the private image through the other artifact,
+        # but cannot expand its audience.
+        self.assertIn("download_url",get_attachment_download_urls([original])[0])
+        with self.assertRaisesRegex(ValueError,"own uploads only"):
+            images.link_artifact_image(self.a,original)
+        with self.assertRaises(ValueError):
+            images.link_artifact_image(self.a,store_attachment("not-image.txt","text/plain",b"text")["id"])
+        for role in ("viewer","producer"):
+            identity.set(role)
+            foreign=store_attachment("own.png","image/png",png)["id"]
+            with self.assertRaises(ValueError): images.link_artifact_image(self.a,foreign)
+            with self.assertRaises(ValueError): images.unlink_artifact_image(self.a,own)
+        identity.set("viewer")
+        self.assertEqual(get_attachment_download_urls([own])[0]["id"],own)
+        identity.set("editor")
+        workspace.set("bob")
+        with self.assertRaises(ValueError): images.link_artifact_image(self.a,own)
+        workspace.set("alice")
+        images.unlink_artifact_image(self.a,own)
+        self.assertEqual(web.state("alice",self.a,-1)[0]["images"],[])
+        self.assertEqual(get_attachment_download_urls([own])[0]["id"],own)
+        identity.set("viewer")
+        with self.assertRaises(ValueError): get_attachment_download_urls([own])
+        identity.set("creator")
+        # Owner authority is unchanged; editors can manage existing links.
+        images.link_artifact_image(self.a,original)
+        identity.set("editor")
+        self.assertEqual(images.link_artifact_image(self.a,original)["id"],original)
+        images.unlink_artifact_image(self.a,original)
+        identity.set("creator")
+        r.grant_access(self.a,"producer","assigner")
+        identity.set("producer")
+        assigned=store_attachment("assigner.png","image/png",png)["id"]
+        images.link_artifact_image(self.a,assigned)
+        images.unlink_artifact_image(self.a,assigned)
+        identity.set("creator")
+        r.revoke_access(self.a,"editor")
+        identity.set("editor")
+        with self.assertRaises(ValueError): images.link_artifact_image(self.a,own)
+
     def test_web_refresh(self):
         self.propose()
         self.approve()
