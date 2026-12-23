@@ -121,7 +121,7 @@ class LiveBrowser(unittest.TestCase):
                                 with screen.context.expect_page() as popup_info:
                                     frame.locator(selector).click()
                                 popup=popup_info.value
-                                popup.wait_for_load_state("domcontentloaded")
+                                popup.wait_for_url(destination,wait_until="domcontentloaded")
                                 self.assertEqual(popup.url,destination)
                                 self.assertTrue(popup.evaluate("window.opener === null"))
                                 self.assertEqual(popup.evaluate("document.referrer"),"")
