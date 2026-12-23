@@ -218,6 +218,18 @@ class Artifacts(unittest.TestCase):
         self.assertFalse(renderer.safe_css("@import /*comment*/ 'https://evil.test/x';"))
         self.assertFalse(renderer.safe_css("background:u/**/rl(https://evil.test/x)"))
 
+    def test_anchor_sanitizer(self):
+        doc=renderer.document('<a id="static" href="https://example.test/path?a=1&amp;b=2" target="_top" rel="opener" ping="https://evil.test/ping" download onclick="alert(1)">Source</a><a id="dynamic" href="https://fallback.test" data-tayori-href-field="recipes.url">Live</a><div href="https://evil.test">No</div>')
+        self.assertIn('href="https://example.test/path?a=1&amp;b=2"',doc)
+        self.assertIn('target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"',doc)
+        self.assertIn('data-tayori-href-field="recipes.url"',doc)
+        for bad in ('target="_top"','rel="opener"','evil.test','fallback.test','onclick',' download'):
+            self.assertNotIn(bad,doc)
+        for url in ('javascript:alert(1)','file:///tmp/a','data:text/html,hello','//example.test','http://example.test','https://user:pass@example.test','https://example.test:0','https://example.test\\@evil.test','https:///bad',' https://example.test'):
+            self.assertFalse(renderer.safe_link(url))
+        self.assertTrue(renderer.safe_link("https://www.instagram.com/p/abc/"))
+        self.assertIn("connect-src &#x27;none&#x27;",doc)
+
     def test_image_references_and_no_inline_binary(self):
         png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf0sAAAAASUVORK5CYII=")
         aid=store_attachment("chart.png","image/png",png)["id"]
@@ -267,7 +279,9 @@ class Artifacts(unittest.TestCase):
         client.cookies.set("user","bob")
         self.assertEqual(client.get(url+"/state").status_code,404)
         client.cookies.set("user","alice")
-        self.assertIn("sandbox='allow-scripts'",client.get(url).text)
+        self.assertIn("sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox'",client.get(url).text)
+        self.assertNotIn("allow-same-origin",client.get(url).text)
+        self.assertNotIn("allow-top-navigation",client.get(url).text)
         initial=client.get(url+"/state")
         self.assertEqual(initial.json()["bindings"]["metrics"]["data"],{"cpu":25})
         self.assertIn("document",initial.json())

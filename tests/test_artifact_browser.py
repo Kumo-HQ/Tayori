@@ -40,12 +40,12 @@ class LiveBrowser(unittest.TestCase):
             try:
                 a=r.create_artifact("Home lab")["id"]
                 ch=r.create_channel("Metrics",schema={"type":"object","properties":{"cpu":{"type":"number"},"label":{"type":"string"}},"required":["cpu","label"]})["id"]
-                col=r.create_channel("Events","collection",schema={"type":"object","properties":{"title":{"type":"string"},"thumbnail_url":{"type":"string"}},"required":["title"]})["id"]
+                col=r.create_channel("Events","collection",schema={"type":"object","properties":{"title":{"type":"string"},"thumbnail_url":{"type":"string"},"permalink":{"type":"string"}},"required":["title"]})["id"]
                 r.grant_access(a,"editor","editor")
                 r.grant_access(ch,"producer","contributor")
                 r.grant_access(col,"producer","contributor")
                 b.bind_artifact_channel(a,"metrics",ch,{"cpu":"cpu","label":"label"})
-                b.bind_artifact_channel(a,"events",col,{"title":"title","thumbnail_url":"thumbnail_url"})
+                b.bind_artifact_channel(a,"events",col,{"title":"title","thumbnail_url":"thumbnail_url","permalink":"permalink"})
                 source='''<style>
                 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
                 .card{padding:20px;border:1px solid #7891aa55;border-radius:14px;background:#7891aa12}
@@ -53,7 +53,7 @@ class LiveBrowser(unittest.TestCase):
                 </style><style>.remote{background-image:url("https://blocked.invalid/pixel")}</style><h1>Home lab</h1><div class="cards"><section class="card"><h2>CPU usage</h2>
                 <span class="metric" id="cpu" data-tayori-text="metrics.cpu"></span>%
                 <progress data-tayori-value="metrics.cpu" max="100"></progress><p id="label" data-tayori-text="metrics.label"></p></section>
-                <section class="card"><h2>Recent events</h2><ul id="events" data-tayori-repeat="events.items"><template><li><span data-tayori-text="item.title"></span><img data-tayori-thumbnail-field="item.thumbnail_url" width="32" height="32" alt="Event preview"></li></template></ul></section></div>
+                <section class="card"><h2>Recent events</h2><ul id="events" data-tayori-repeat="events.items"><template><li><span data-tayori-text="item.title"></span><a data-tayori-href-field="item.permalink">Source</a><img data-tayori-thumbnail-field="item.thumbnail_url" width="32" height="32" alt="Event preview"></li></template></ul></section></div>
                 <script>parent.__unsafe=true</script><img src="https://blocked.invalid/image" onerror="parent.__unsafe=true"><div class="remote"></div>'''
                 png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf0sAAAAASUVORK5CYII=")
                 aid=store_attachment("chart.png","image/png",png)["id"]
@@ -62,6 +62,7 @@ class LiveBrowser(unittest.TestCase):
                 r.publish_channel(questions,{"question_id":"test-1","question":"Proceed?","options":["Yes","No"]},0)
                 action=actions.bind_artifact_action(a,"poll",questions)
                 source+='<div data-tayori-action="poll"></div>'
+                source+='<a id="static-link" href="https://links.example.test/static">Static link</a><a id="unsafe-link" href="javascript:alert(1)">Unsafe</a>'
                 source+=f'<img id="chart" data-tayori-image="{aid}" alt="Chart">'
                 remote="https://cdn.example.test/preview.png"
                 source+=f'<img id="remote-thumbnail" data-tayori-thumbnail="{remote}" width="80" height="80" alt="Public preview">'
@@ -73,7 +74,7 @@ class LiveBrowser(unittest.TestCase):
                 r.update_artifact(a,source,0)
                 identity.set("producer")
                 r.publish_channel(ch,{"cpu":23,"label":"<img src=x onerror=alert(1)>"},0)
-                r.publish_channel_records(col,{"1":{"title":"First event","thumbnail_url":"https://cdn.example.test/one.png"}},"batch1")
+                r.publish_channel_records(col,{"1":{"title":"First event","thumbnail_url":"https://cdn.example.test/one.png","permalink":"https://links.example.test/one"}},"batch1")
                 app=FastAPI()
                 web.install(app,lambda request:{"id":"test"},lambda request:None,page)
                 from tayori.web.views import dashboard
@@ -104,9 +105,28 @@ class LiveBrowser(unittest.TestCase):
                             screen=browser.new_page(viewport={"width":1200,"height":820})
                             external=[]
                             screen.on("request",lambda req:external.append(req.url) if "blocked.invalid" in req.url or "cdn.example.test" in req.url else None)
+                            opened=[]
+                            def handle_link(route):
+                                opened.append(route.request.url)
+                                route.fulfill(status=200,content_type="text/html",body="<h1>Source</h1>")
+                            screen.context.route("https://links.example.test/**",handle_link)
                             screen.goto(f"http://127.0.0.1:{port}/dashboard/artifact/{a}")
                             frame=screen.frame_locator("#artifact-frame")
                             expect(frame.locator("#cpu")).to_have_text("23",timeout=10000)
+                            expect(frame.locator("#events li a")).to_have_attribute("href","https://links.example.test/one")
+                            expect(frame.locator("#static-link")).to_have_attribute("href","https://links.example.test/static")
+                            self.assertEqual(frame.locator("#unsafe-link").get_attribute("href"),None)
+                            self.assertEqual(opened,[])
+                            for selector,destination in (("#static-link","https://links.example.test/static"),("#events li a","https://links.example.test/one")):
+                                with screen.context.expect_page() as popup_info:
+                                    frame.locator(selector).click()
+                                popup=popup_info.value
+                                popup.wait_for_load_state("domcontentloaded")
+                                self.assertEqual(popup.url,destination)
+                                self.assertTrue(popup.evaluate("window.opener === null"))
+                                self.assertEqual(popup.evaluate("document.referrer"),"")
+                                popup.close()
+                            self.assertEqual(len(opened),2)
                             expect(frame.locator("#chart")).to_have_attribute("src",__import__("re").compile(r"^blob:"),timeout=10000)
                             frame.locator("#remote-thumbnail").scroll_into_view_if_needed()
                             expect(frame.locator("#remote-thumbnail")).to_have_js_property("naturalWidth",1,timeout=10000)
@@ -148,9 +168,11 @@ class LiveBrowser(unittest.TestCase):
                             self.assertGreater(screen.locator("#artifact-frame").bounding_box()["width"],1100)
                             identity.set("producer")
                             r.publish_channel(ch,{"cpu":71,"label":"Updated"},1)
-                            r.publish_channel_records(col,{"2":{"title":"Second event","thumbnail_url":"https://cdn.example.test/two.png"}},"batch2")
+                            r.publish_channel_records(col,{"2":{"title":"Second event","thumbnail_url":"https://cdn.example.test/two.png","permalink":"javascript:alert(1)"}},"batch2")
                             expect(frame.locator("#cpu")).to_have_text("71",timeout=10000)
                             expect(frame.locator("#events li span").first).to_have_text("Second event")
+                            self.assertEqual(frame.locator("#events li a").first.get_attribute("href"),None)
+                            expect(frame.locator("#events li a").nth(1)).to_have_attribute("href","https://links.example.test/one")
                             expect(frame.locator("#events li img").first).to_have_js_property("naturalWidth",1,timeout=10000)
                             self.assertTrue(frame.locator("body").evaluate("el=>window.__sameDocument"))
                             screen.get_by_role("button",name="Exit fullscreen").click()

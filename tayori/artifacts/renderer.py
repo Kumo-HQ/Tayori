@@ -3,8 +3,9 @@ import html
 import re
 import secrets
 from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
-ALLOWED = frozenset("main section article aside header footer nav div span p h1 h2 h3 h4 h5 h6 strong b em i u s small mark sub sup blockquote pre code ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td figure figcaption details summary hr br img progress meter template".split())
+ALLOWED = frozenset("main section article aside header footer nav div span a p h1 h2 h3 h4 h5 h6 strong b em i u s small mark sub sup blockquote pre code ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td figure figcaption details summary hr br img progress meter template".split())
 VOID = frozenset(("hr","br","img","col"))
 DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea title noembed noframes plaintext select button form audio video canvas".split())
 ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image data-tayori-image-field data-tayori-thumbnail data-tayori-thumbnail-field data-tayori-action".split())
@@ -26,8 +27,22 @@ def safe_css(css):
     allowed={"media","supports","container","keyframes","-webkit-keyframes","layer","starting-style","property"}
     return all(at in allowed for at in re.findall(r"@([a-z-]+)",normalized))
 
+def safe_link(url):
+    """User-initiated HTTPS navigation only; no credentials or ambiguous syntax."""
+    if not isinstance(url,str) or len(url)>2048 or not url.lower().startswith("https://"):
+        return False
+    if any(ord(c)<=32 or ord(c)==127 or c.isspace() or c=="\\" for c in url):
+        return False
+    try:
+        parsed=urlsplit(url)
+        return bool(parsed.hostname and parsed.username is None and parsed.password is None
+                    and (parsed.port is None or 1<=parsed.port<=65535))
+    except (ValueError,UnicodeError):
+        return False
+
+
 class Template(HTMLParser):
-    """Reconstruct only allowed HTML; attributes are escaped and URLs prohibited."""
+    """Reconstruct allowed HTML; only validated HTTPS anchor navigation is permitted."""
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.output=[]
@@ -53,6 +68,14 @@ class Template(HTMLParser):
         safe={}
         for k,v in attrs:
             if k in ATTR and v is not None and (k!="style" or safe_css(v)): safe[k]=v
+        if tag=="a":
+            raw=dict(attrs)
+            if raw.get("data-tayori-href-field"):
+                safe["data-tayori-href-field"]=raw["data-tayori-href-field"]
+            elif safe_link(raw.get("href")):
+                safe["href"]=raw["href"]
+            # Never honor author-supplied target, rel, download, ping or referrer policy.
+            safe.update(target="_blank",rel="noopener noreferrer",referrerpolicy="no-referrer")
         if tag=="img" and not (IMAGE_ID.fullmatch(safe.get("data-tayori-image","")) or safe.get("data-tayori-image-field") or safe.get("data-tayori-thumbnail") or safe.get("data-tayori-thumbnail-field")): return
         self.output.append("<"+tag+"".join(" "+k+'="'+html.escape(v,quote=True)+'"' for k,v in safe.items())+">")
         if tag not in VOID: self.stack.append(tag)
@@ -154,7 +177,19 @@ RUNTIME = r"""
       else {el.removeAttribute('data-tayori-image');el.removeAttribute('src');}
     }
   }
+  function fillLinks(node, values) {
+    for (const el of elements(node,'a[data-tayori-href-field]')) {
+      const value=path(values,el.getAttribute('data-tayori-href-field'));
+      el.removeAttribute('href');
+      if(typeof value!=='string' || value.length>2048 || !/^https:\/\//i.test(value) || /[\s\x00-\x20\x7f\\]/u.test(value))continue;
+      try{
+        const dest=new URL(value);
+        if(dest.protocol==='https:' && dest.hostname && !dest.username && !dest.password && dest.port!=='0')el.href=dest.href;
+      }catch{}
+    }
+  }
   function fill(node, values) {
+    fillLinks(node,values);
     fillImages(node,values);
     for (const el of elements(node,'[data-tayori-text]')) {
       if (el.closest('template') || repeaters.has(el)) continue;
@@ -227,6 +262,7 @@ RUNTIME = r"""
       if (binding.status==='ready' || binding.status==='empty') values[alias]=binding.data;
     }
     fillImages(root,values);
+    fillLinks(root,values);
     for (const [host, template] of repeaters) {
       const items=path(values,host.getAttribute('data-tayori-repeat'));
       const children=document.createDocumentFragment();
@@ -264,13 +300,13 @@ def document(source):
     body,css=parser.result()
     nonce=secrets.token_urlsafe(24)
     csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src blob:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
-    # This document is only assigned to an iframe with sandbox="allow-scripts", never served as same-origin HTML.
+    # This document is only assigned to an iframe with sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox", never served as same-origin HTML.
     return ("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             "<meta http-equiv='Content-Security-Policy' content=\""+html.escape(csp,quote=True)+"\">"
             "<style>:root{color-scheme:light dark;--ink:#263b50;--surface:#f5f8fb;--accent:#315f91}"
             ":root[data-theme=dark]{color-scheme:dark;--ink:#dce7f5;--surface:#182635;--accent:#a6c8ef}"
             "html{background:var(--surface);color:var(--ink)}body{margin:0;padding:20px;font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}"
-            "*,*::before,*::after{box-sizing:border-box}img{max-width:100%;height:auto}img[data-thumbnail-key]{min-height:1px;min-width:1px}table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left}progress,meter{max-width:100%;accent-color:var(--accent)}"
+            "*,*::before,*::after{box-sizing:border-box}a[href]{color:var(--accent);text-decoration:underline}a[href]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}img{max-width:100%;height:auto}img[data-thumbnail-key]{min-height:1px;min-width:1px}table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left}progress,meter{max-width:100%;accent-color:var(--accent)}"
             ".tayori-question{margin:12px 0;padding:16px;border:1px solid var(--accent);border-radius:12px}.tayori-question p{margin:0 0 12px}.tayori-choices{display:flex;flex-wrap:wrap;gap:8px}.tayori-choices button{font:inherit;color:var(--surface);background:var(--accent);border:1px solid var(--accent);border-radius:8px;min-height:44px;padding:8px 18px;cursor:pointer}.tayori-choices button:disabled{opacity:.65;cursor:default}.tayori-choices button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}.tayori-question small{display:block;margin-top:8px}"
             +css+"</style></head><body>"+(body or "<p>No artifact source yet. Ask an authorized agent to create a dashboard.</p>")
             +"<script nonce=\""+nonce+"\">"+RUNTIME+"</script></body></html>")
