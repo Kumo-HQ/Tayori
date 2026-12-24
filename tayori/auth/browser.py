@@ -7,7 +7,7 @@ from contextlib import closing
 from . import oauth as mcp_oauth
 from urllib.parse import urlencode
 import os, secrets, hashlib, hmac, time, html, re
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 from fastapi import Request, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 from authlib.integrations.starlette_client import OAuth
@@ -18,7 +18,7 @@ page = frontend.page
 def enabled(name, default="false"):
     return os.getenv(name, default).lower() == "true"
 
-from .security import digest
+from .security import digest, require_browser_origin
 
 def password_hash(password, salt):
     return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
@@ -55,9 +55,7 @@ def install(app, run, db):
         response.set_cookie("bridge_session",token,httponly=True,secure=secure,samesite="lax",max_age=86400*7)
         return response
     def origin(request):
-        expected=urlsplit(public)
-        if request.headers.get("origin") != expected.scheme+"://"+expected.netloc:
-            raise HTTPException(403,"Invalid origin")
+        require_browser_origin(request,public)
     @app.get("/",response_class=HTMLResponse)
     @app.get("/login",response_class=HTMLResponse)
     def login(request:Request):

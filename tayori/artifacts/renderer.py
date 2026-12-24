@@ -264,7 +264,7 @@ RUNTIME = r"""
       if(!spec || !(spec.blob instanceof Blob) || spec.blob.size>262144){
         if(previous){remove(previous);scriptViews.delete(host);}
         if(!host.querySelector('[data-tayori-widget-unavailable]')){
-          const note=document.createElement('p');note.setAttribute('data-tayori-widget-unavailable','');note.textContent='Script widget unavailable · awaiting owner registration';host.replaceChildren(note);
+          const note=document.createElement('p');note.setAttribute('data-tayori-widget-unavailable','');note.textContent='Script widget unavailable · awaiting script registration';host.replaceChildren(note);
         }
         continue;
       }

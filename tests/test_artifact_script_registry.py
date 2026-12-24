@@ -1,4 +1,4 @@
-"""Owner-only script registration, exact consent pins, and explicit JSON projection."""
+"""Permission-scoped script registration, exact consent pins, and explicit JSON projection."""
 import base64
 import hashlib
 import os
@@ -119,6 +119,157 @@ class ScriptRegistryTests(unittest.TestCase):
             self.register(2)
         self.assertEqual(scripts.admin_revoke("alice",self.a,"widget",2)["status"],"revoked")
         self.assertEqual(scripts.admin_list("alice",self.a)[0]["revision"],3)
+
+    def test_editors_direct_data_free_only_and_revision_access(self):
+        identity.set("editor")
+        first=self.register(fields={})
+        self.assertEqual(first["revision"],1)
+        self.assertEqual(first["status"],"active")
+        self.assertEqual(first["editor_actor"],"editor")
+        self.assertIs(scripts.list_artifact_scripts(self.a)["direct_editor_data_free"],True)
+        self.assertEqual(self.widget_payload(),{})
+        self.assertIn("script",scripts.list_artifact_scripts(self.a)["scripts"][0])
+        with self.assertRaisesRegex(ValueError,"revision conflict"):
+            self.register(fields={})
+        with self.assertRaisesRegex(ValueError,"cannot access projected data"):
+            self.register(1)
+        second=self.register(1,fields={})
+        self.assertEqual(second["revision"],2)
+        identity.set("assigner")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(2,fields={})
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            scripts.revoke_artifact_script(self.a,"widget",2)
+        other=self.register(fields={},alias="assigner_widget")
+        self.assertEqual(other["editor_actor"],"assigner")
+        identity.set("viewer")
+        self.assertNotIn("script",scripts.list_artifact_scripts(self.a)["scripts"][0])
+        with self.assertRaises(ValueError):
+            self.register(fields={},alias="view_widget")
+        identity.set("editor")
+        revoked=scripts.revoke_artifact_script(self.a,"widget",2)
+        self.assertEqual((revoked["status"],revoked["revision"]),("revoked",3))
+        self.assertEqual(self.register(3,fields={})["revision"],4)
+
+    def test_owner_protected_registrations_even_without_data(self):
+        self.register(fields={},alias="owner_public")
+        self.register()
+        identity.set("editor")
+        for alias in ("owner_public","widget"):
+            with self.assertRaisesRegex(ValueError,"own directly registered"):
+                self.register(1,fields={},alias=alias)
+            with self.assertRaisesRegex(ValueError,"own directly registered"):
+                scripts.revoke_artifact_script(self.a,alias,1)
+        draft=scripts.propose_artifact_script(self.a,"approved_public",[], "window.render=()=>1;",{},[])
+        identity.set("owner")
+        approved=scripts.approve_artifact_script_proposal(self.a,draft["proposal_id"])["registration"]
+        self.assertIsNone(approved["editor_actor"])
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(1,fields={},alias="approved_public")
+        self.register(fields={},alias="editor_public")
+        identity.set("owner")
+        takeover=self.register(1,fields={"value":"metrics.data"},alias="editor_public")
+        self.assertIsNone(takeover["editor_actor"])
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(2,fields={},alias="editor_public")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            scripts.revoke_artifact_script(self.a,"editor_public",2)
+
+    def test_editor_loss_and_owner_revocation_do_not_silently_revive(self):
+        identity.set("editor");self.register(fields={})
+        identity.set("owner")
+        r.grant_access(self.a,"editor","viewer")
+        item=scripts.list_artifact_scripts(self.a)["scripts"][0]
+        self.assertEqual((item["status"],item["revision"]),("revoked",2))
+        r.grant_access(self.a,"editor","editor")
+        self.assertEqual(scripts.list_artifact_scripts(self.a)["scripts"][0]["status"],"revoked")
+        identity.set("editor")
+        self.assertEqual(self.register(2,fields={})["revision"],3)
+        identity.set("owner")
+        scripts.revoke_artifact_script(self.a,"widget",3)
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(4,fields={})
+        self.register(fields={},alias="transfer")
+        identity.set("owner")
+        r.transfer_ownership(self.a,"assigner")
+        identity.set("assigner")
+        r.grant_access(self.a,"editor","editor")
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(2,fields={},alias="transfer")
+
+    def test_direct_registration_does_not_require_approval_of_prior_pending_proposal(self):
+        identity.set("editor")
+        draft=scripts.propose_artifact_script(self.a,"widget",[], "window.proposed=1;",{},[])
+        self.assertEqual(draft["status"],"pending")
+        registered=self.register(fields={})
+        self.assertEqual((registered["revision"],registered["status"]),(1,"active"))
+        self.assertEqual(scripts.list_artifact_script_proposals(self.a)[0]["status"],"pending")
+        identity.set("owner")
+        with self.assertRaisesRegex(ValueError,"revision conflict"):
+            scripts.approve_artifact_script_proposal(self.a,draft["proposal_id"])
+        identity.set("editor")
+        rejected=scripts.reject_artifact_script_proposal(self.a,draft["proposal_id"])
+        self.assertEqual(rejected["proposal"]["status"],"rejected")
+        current=scripts.list_artifact_scripts(self.a)["scripts"][0]
+        self.assertEqual((current["revision"],current["status"],current["script"]),
+                         (1,"active",registered["script"]))
+
+    def test_owner_can_lock_already_revoked_editor_alias(self):
+        identity.set("editor")
+        self.register(fields={})
+        scripts.revoke_artifact_script(self.a,"widget",1)
+        identity.set("owner")
+        protected=scripts.revoke_artifact_script(self.a,"widget",2)
+        self.assertEqual(protected["revision"],3)
+        self.assertIsNone(protected["editor_actor"])
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(3,fields={})
+
+    def test_legacy_registration_migration_defaults_owner_managed(self):
+        self.register(fields={})
+        with r.transaction(True) as c:
+            c.execute("ALTER TABLE artifact_scripts DROP COLUMN editor_actor")
+        initialize_database(lambda c:None)
+        self.assertIsNone(scripts.list_artifact_scripts(self.a)["scripts"][0]["editor_actor"])
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(1,fields={})
+
+    def test_removed_editor_cannot_reclaim_old_alias_by_name_reuse(self):
+        identity.set("editor")
+        self.register(fields={})
+        identity.set("owner")
+        with r.transaction(True) as c:
+            r.remove_participant(c,"alice","editor")
+            c.execute("DELETE FROM participants WHERE owner=? AND name=?",("alice","editor"))
+            c.execute("INSERT INTO participants(owner,name) VALUES (?,?)",("alice","editor"))
+        r.grant_access(self.a,"editor","editor")
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(2,fields={})
+        self.assertEqual(scripts.list_artifact_scripts(self.a)["scripts"][0]["status"],"revoked")
+
+    def test_removed_editor_alias_is_forgotten_even_without_grant_row(self):
+        identity.set("editor")
+        self.register(fields={})
+        identity.set("owner")
+        r.revoke_access(self.a,"editor")
+        with r.transaction(True) as c:
+            # A previously blocked grant can be absent from the active roster.
+            c.execute("DELETE FROM shared_grants WHERE resource_id=? AND participant=?",(self.a,"editor"))
+            r.remove_participant(c,"alice","editor")
+            c.execute("DELETE FROM participants WHERE owner=? AND name=?",("alice","editor"))
+            c.execute("INSERT INTO participants(owner,name) VALUES (?,?)",("alice","editor"))
+        r.grant_access(self.a,"editor","editor")
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"own directly registered"):
+            self.register(2,fields={})
+        self.assertIsNone(scripts.list_artifact_scripts(self.a)["scripts"][0]["editor_actor"])
 
     def test_consent_revision_pin_revoke_and_channel_recreation(self):
         self.register()

@@ -16,7 +16,8 @@ import time
 import unittest
 from urllib.parse import urlsplit
 from unittest.mock import patch
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from tayori.auth.security import require_browser_origin
 import uvicorn
 from tayori.core.database import run
 from tayori.core.identity import identity, workspace
@@ -70,6 +71,24 @@ TayoriWidget.subscribe(data=>{if(data?.recipe)w.recipe=data.recipe;});
 def sri(raw):return "sha256-"+base64.b64encode(hashlib.sha256(raw).digest()).decode()
 
 
+class BrowserOriginTests(unittest.TestCase):
+    def request(self,origins):
+        return Request({"type":"http","headers":[(b"origin",x.encode()) for x in origins]+[
+            (b"host",b"foreign.example.test"),(b"x-forwarded-host",b"foreign.example.test"),
+            (b"x-forwarded-proto",b"https")]})
+
+    def test_only_configured_origin_with_browser_default_port(self):
+        public="https://HOME-TAYORI.example.test:443/"
+        require_browser_origin(self.request(["https://home-tayori.example.test"]),public)
+        for origins in ([],["null"],["https://foreign.example.test"],["http://home-tayori.example.test"],
+                        ["https://home-tayori.example.test:444"],["https://home-tayori.example.test/"],
+                        ["https://home-tayori.example.test","https://home-tayori.example.test"],
+                        ["https://home-tayori.example.test, https://foreign.example.test"]):
+            with self.subTest(origins=origins),self.assertRaises(HTTPException) as raised:
+                require_browser_origin(self.request(origins),public)
+            self.assertEqual(raised.exception.status_code,403)
+
+
 @unittest.skipUnless(sync_playwright and os.path.isfile(os.getenv("CHROMIUM_EXECUTABLE","/usr/bin/chromium")),"Playwright/Chromium unavailable")
 class ScriptWidgetsBrowser(unittest.TestCase):
     def test_widgets_and_isolation(self):
@@ -91,22 +110,25 @@ class ScriptWidgetsBrowser(unittest.TestCase):
             r.grant_access(a,"editor","editor")
             token=identity.set("editor")
             proposal=scripts.propose_artifact_script(a,"chart",[{"url":CHART_URL,"integrity":sri(CHART_LIB),"type":"classic"}],CHART_SCRIPT,{"selected":"metrics.cpu"},["https://assets.example.com"])
+            direct=scripts.set_artifact_script(a,"editor-widget",[],"document.getElementById('app').textContent='Editor direct widget';",{},[])
+            self.assertEqual(direct["status"],"active")
             identity.reset(token)
             self.assertEqual(proposal["status"],"pending")
-            self.assertFalse(scripts.list_artifact_scripts(a)["scripts"])
+            self.assertFalse(any(item["alias"]=="chart" for item in scripts.list_artifact_scripts(a)["scripts"]))
             # Deliberately incorrect integrity must not execute that library.
             scripts.set_artifact_script(a,"tampered",[{"url":CHART_URL,"integrity":sri(b"tampered"),"type":"classic"}],"document.getElementById('app').textContent=typeof ChartDemo;",{},[])
             question=r.create_channel("Question")["id"]
             r.publish_channel(question,{"question_id":"test","question":"Proceed?","options":["Yes","No"]},0)
             action=actions.bind_artifact_action(a,"poll",question)
-            source='<div id="chart" data-tayori-script-widget="chart"></div><div id="tampered" data-tayori-script-widget="tampered"></div><div data-tayori-action="poll"></div><script>parent.__unsafe=true</script>'
+            source='<div id="editor-widget" data-tayori-script-widget="editor-widget"></div><div id="chart" data-tayori-script-widget="chart"></div><div id="tampered" data-tayori-script-widget="tampered"></div><div data-tayori-action="poll"></div><script>parent.__unsafe=true</script>'
             if recipe:
                 recipes=r.create_channel("Generic structured data",schema={"type":"object","properties":{"document":{"type":"object","x-tayori-bind":"json"}}})["id"]
                 r.publish_channel(recipes,{"document":recipe},0);bindings.bind_artifact_channel(a,"details",recipes,{"document":"document"})
                 scripts.set_artifact_script(a,"visualizer",[{"url":RECIPE_URL,"integrity":sri(recipe_js),"type":"module"}],RECIPE_SCRIPT,{"recipe":"details.document"},["https://cdn.jsdelivr.net","https://raw.githubusercontent.com"])
                 source+='<div id="recipe" data-tayori-script-widget="visualizer"></div>'
             r.update_artifact(a,source,0)
-            app=FastAPI();web.install(app,lambda request:{"id":"test"},lambda request:None,page)
+            public=f"http://127.0.0.1:{port}"
+            app=FastAPI();web.install(app,lambda request:{"id":"test"},lambda request:require_browser_origin(request,public),page)
             server=uvicorn.Server(uvicorn.Config(app,log_level="critical",lifespan="off"))
             thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True);thread.start()
             try:
@@ -141,10 +163,24 @@ class ScriptWidgetsBrowser(unittest.TestCase):
                             screen.route("https://raw.githubusercontent.com/Kumo-HQ/cooking-catalog/main/**",route_catalog)
                         screen.goto(f"http://127.0.0.1:{port}/dashboard/artifact/{a}",wait_until="domcontentloaded")
                         outer=screen.frame_locator("#artifact-frame")
-                        expect(outer.locator("#chart")).to_contain_text("awaiting owner registration")
+                        expect(outer.frame_locator("#editor-widget iframe").locator("#app")).to_have_text("Editor direct widget",timeout=15000)
+                        expect(outer.locator("#chart")).to_contain_text("awaiting script registration")
                         screen.locator("summary").filter(has_text="Script widgets (").click()
                         screen.locator("summary").filter(has_text="Pending: chart").click()
-                        screen.get_by_role("button",name="Approve exact proposal").click()
+                        # The real CSRF gate rejects opaque or foreign origins without
+                        # changing the proposal, even when Host or proxy headers are spoofed.
+                        endpoint=public+"/dashboard/artifact-script"
+                        form={"artifact_id":a,"proposal_id":proposal["proposal_id"],"operation":"approve_proposal"}
+                        for origin in ("null","https://foreign.example.test"):
+                            failed=screen.request.post(endpoint,form=form,headers={"Origin":origin,"X-Forwarded-Host":"foreign.example.test","X-Forwarded-Proto":"https"})
+                            self.assertEqual(failed.status,403)
+                            self.assertFalse(scripts.list_artifact_scripts(a)["scripts"] and any(x["alias"]=="chart" for x in scripts.list_artifact_scripts(a)["scripts"]))
+                        # Native browser form navigation must actually send the
+                        # configured origin. No stubbed origin checker.
+                        with screen.expect_response(lambda res:res.url==endpoint and res.request.method=="POST") as posted:
+                            screen.get_by_role("button",name="Approve exact proposal").click()
+                        self.assertEqual(posted.value.status,303)
+                        self.assertEqual(posted.value.request.header_value("origin"),public)
                         chart=outer.frame_locator("#chart iframe")
                         expect(chart.get_by_role("button",name="Chart: 23")).to_be_visible(timeout=15000)
                         expect(chart.locator("#security")).to_have_text("blocked,blocked,blocked,blocked")
@@ -193,7 +229,9 @@ class ScriptWidgetsBrowser(unittest.TestCase):
                         chart.get_by_role("button",name="Try self navigation").click()
                         screen.wait_for_timeout(600);self.assertEqual(bad_requests,[])
                         scripts.admin_revoke("test",a,"chart",1)
-                        expect(outer.locator("#chart")).to_contain_text("awaiting owner registration",timeout=12000)
+                        expect(outer.locator("#chart")).to_contain_text("awaiting script registration",timeout=12000)
+                        r.revoke_access(a,"editor")
+                        expect(outer.locator("#editor-widget")).to_contain_text("awaiting script registration",timeout=12000)
                         self.assertIsNone(screen.evaluate("window.__unsafe"))
                     finally:browser.close()
             finally:
