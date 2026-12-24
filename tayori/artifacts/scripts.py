@@ -1,4 +1,4 @@
-"""Owner-registered, pinned browser scripts for isolated artifact widgets.
+"""Permission-scoped, pinned browser scripts for isolated artifact widgets.
 
 Registration grants no network access to the backend. The renderer enforces
 the declared browser origins in the widget's separate sandbox.
@@ -155,13 +155,16 @@ def describe(c,a,row,include_source=True):
     manifest=json.loads(row["manifest"])
     active=(not row["revoked"] and a["owner"] is not None and a["owner"]==row["artifact_owner"]
             and r.owner_exists(c,a["workspace"],a["owner"]))
+    if active and row["editor_actor"] is not None:
+        active=(r.owner_exists(c,a["workspace"],row["editor_actor"]) and
+                r.LEVEL[r.effective(c,a,row["editor_actor"])]>=3)
     pins=json.loads(row["binding_revisions"])
     active_fields={name:path for name,path in manifest["data_fields"].items()
                    if active and binding_matches(c,a,path,pins[name]) is not None}
     result={"alias":row["alias"],"revision":row["revision"],"status":"active" if active else "revoked",
             "libraries":manifest["libraries"],"asset_origins":manifest["asset_origins"],
             "data_fields":manifest["data_fields"],"active_data_fields":active_fields,
-            "admin_managed":bool(row["admin_managed"])}
+            "admin_managed":bool(row["admin_managed"]),"editor_actor":row["editor_actor"]}
     if include_source:
         result["script"]=manifest["script"]
     return result
@@ -223,21 +226,27 @@ def _set(c,a,actor,alias,libraries,script,data_fields,asset_origins,expected_rev
     if a["kind"]!="artifact" or not a["owner"] or not r.owner_exists(c,a["workspace"],a["owner"]):
         raise ValueError("Artifact owner unavailable")
     manifest=normalize(alias,libraries,script,data_fields,asset_origins)
-    pins=_pins(c,a,manifest)
+    delegated=not admin and actor!=a["owner"]
+    if delegated and manifest["data_fields"]:
+        raise ValueError("Editor scripts cannot access projected data; submit an owner approval proposal")
     old=entry(c,a["id"],alias)
     if (old["revision"] if old else 0)!=expected_revision:
         raise ValueError("Script revision conflict; list scripts first")
     if old and old["admin_managed"] and not admin:
         raise ValueError("Script controlled by the Tayori user")
+    if delegated and old and (old["editor_actor"]!=actor or old["artifact_owner"]!=a["owner"] or
+                             json.loads(old["manifest"])["data_fields"]):
+        raise ValueError("Editor may only modify their own directly registered data-free script")
+    pins=_pins(c,a,manifest)
     if not old and c.execute("SELECT count(*) FROM artifact_scripts WHERE artifact_id=?",(a["id"],)).fetchone()[0]>=MAX_SCRIPTS:
         raise ValueError("Artifact script limit reached")
     revision=expected_revision+1
-    c.execute("""INSERT INTO artifact_scripts(artifact_id,alias,revision,artifact_owner,manifest,binding_revisions,revoked,admin_managed)
-        VALUES(?,?,?,?,?,?,0,?)
+    c.execute("""INSERT INTO artifact_scripts(artifact_id,alias,revision,artifact_owner,manifest,binding_revisions,revoked,admin_managed,editor_actor)
+        VALUES(?,?,?,?,?,?,0,?,?)
         ON CONFLICT(artifact_id,alias) DO UPDATE SET revision=excluded.revision,artifact_owner=excluded.artifact_owner,
-        manifest=excluded.manifest,binding_revisions=excluded.binding_revisions,revoked=0,admin_managed=excluded.admin_managed""",
+        manifest=excluded.manifest,binding_revisions=excluded.binding_revisions,revoked=0,admin_managed=excluded.admin_managed,editor_actor=excluded.editor_actor""",
         (a["id"],alias,revision,a["owner"],json.dumps(manifest,ensure_ascii=False,sort_keys=True),
-         json.dumps(pins,sort_keys=True),int(admin)))
+         json.dumps(pins,sort_keys=True),int(admin),actor if delegated else None))
     r.check_storage(c,a["workspace"])
     r.audit(c,a,actor,"script_registered",{"alias":alias,"revision":revision,
         "library_urls":[x["url"] for x in manifest["libraries"]],"asset_origins":manifest["asset_origins"],
@@ -247,10 +256,10 @@ def _set(c,a,actor,alias,libraries,script,data_fields,asset_origins,expected_rev
 
 def set_artifact_script(artifact_id: str, alias: str, libraries: list[Library], script: str,
                         data_fields: dict[str,str], asset_origins: list[str], expected_revision: int=0) -> dict:
-    """Artifact owner only: explicitly register browser code and integrity-pinned libraries with exact public HTTPS URLs, browser asset origins, and approved data field mappings. The selected data can be sent by the script to these origins; verify authorization. No backend URL download. The isolated widget is rendered by a declarative script alias. For edits, supply the current script revision."""
+    """Artifact editor/assigner may directly register or edit their own data-free script (data_fields={}); owner only for data-bearing or other owner-approved registrations. Register browser code and integrity-pinned libraries with exact public HTTPS URLs, browser asset origins, and approved data field mappings. The selected data can be sent by the script to these origins; verify authorization. No backend URL download. The isolated widget is rendered by a declarative script alias. For edits, supply the current script revision."""
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
-        a=r.require(c,scope,artifact_id,actor,4,"artifact")
+        a=r.require(c,scope,artifact_id,actor,3,"artifact")
         return _set(c,a,actor,alias,libraries,script,data_fields,asset_origins,expected_revision)
 
 
@@ -268,17 +277,21 @@ def _revoke(c,a,actor,alias,expected_revision,admin=False):
         raise ValueError("Script revision conflict; list scripts first")
     if row["admin_managed"] and not admin:
         raise ValueError("Script controlled by the Tayori user")
-    if not row["revoked"]:
-        c.execute("UPDATE artifact_scripts SET revoked=1,revision=revision+1 WHERE artifact_id=? AND alias=?",(a["id"],alias))
+    if not admin and actor!=a["owner"] and (row["editor_actor"]!=actor or
+                                            json.loads(row["manifest"])["data_fields"]):
+        raise ValueError("Editor may only revoke their own directly registered data-free script")
+    if not row["revoked"] or (row["editor_actor"] is not None and (admin or actor==a["owner"])):
+        c.execute("UPDATE artifact_scripts SET revoked=1,revision=revision+1,editor_actor=? WHERE artifact_id=? AND alias=?",
+                  (None if admin or actor==a["owner"] else row["editor_actor"],a["id"],alias))
         r.audit(c,a,actor,"script_revoked",{"alias":alias,"revision":expected_revision+1},admin)
     return describe(c,a,entry(c,a["id"],alias))
 
 
 def revoke_artifact_script(artifact_id: str, alias: str, expected_revision: int) -> dict:
-    """Artifact owner only: revoke a registered script. The widget stops receiving code and selected data."""
+    """Artifact owner or the editor/assigner who directly registered their own data-free script: revoke a registered script. The widget stops receiving code and selected data."""
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
-        return _revoke(c,r.require(c,scope,artifact_id,actor,4,"artifact"),actor,alias,expected_revision)
+        return _revoke(c,r.require(c,scope,artifact_id,actor,3,"artifact"),actor,alias,expected_revision)
 
 
 def admin_revoke(scope,artifact_id,alias,expected_revision):
@@ -287,12 +300,12 @@ def admin_revoke(scope,artifact_id,alias,expected_revision):
 
 
 def list_artifact_scripts(artifact_id: str) -> dict:
-    """Read generic script-widget capability and registrations for an artifact you may view. Source is returned only to its owner; viewers receive metadata, not other code."""
+    """Read generic script-widget capability and registrations for an artifact you may view. Source is returned only to its owner or the editor who directly registered that script; viewers receive metadata, not other code."""
     with r.transaction() as c:
         scope,actor=r.principal(c)
         a=r.require(c,scope,artifact_id,actor,1,"artifact")
-        return {"artifact_id":artifact_id,"capability":"sandboxed_artifact_scripts_v1",
-                "scripts":[describe(c,a,dict(row),actor==a["owner"]) for row in c.execute(
+        return {"artifact_id":artifact_id,"capability":"sandboxed_artifact_scripts_v1","direct_editor_data_free":True,
+                "scripts":[describe(c,a,dict(row),actor==a["owner"] or (row["editor_actor"]==actor and r.LEVEL[r.effective(c,a,actor)]>=3)) for row in c.execute(
                     "SELECT * FROM artifact_scripts WHERE artifact_id=? ORDER BY alias",(artifact_id,))]}
 
 
@@ -305,10 +318,24 @@ def admin_list(scope,artifact_id):
             "SELECT * FROM artifact_scripts WHERE artifact_id=? ORDER BY alias",(artifact_id,))]
 
 
+def invalidate_editor(c,rid,actor):
+    """Revoke direct scripts when their editor loses edit access. Regrant is inert."""
+    c.execute("UPDATE artifact_scripts SET revoked=1,revision=revision+1 WHERE artifact_id=? AND editor_actor=? AND revoked=0",(rid,actor))
+
+
+def forget_participant(c,scope,actor):
+    """Remove all alias control for a permanently removed participant in this workspace."""
+    c.execute("UPDATE artifact_scripts SET editor_actor=NULL,revoked=1,"
+              "revision=revision+CASE WHEN revoked=0 THEN 1 ELSE 0 END "
+              "WHERE editor_actor=? AND artifact_id IN "
+              "(SELECT id FROM shared_resources WHERE workspace=? AND kind='artifact')",(actor,scope))
+
+
 def invalidate(c,rid):
     """An ownership transfer cannot reactivate a prior owner's script."""
 
-    c.execute("UPDATE artifact_scripts SET revoked=1,revision=revision+1 WHERE artifact_id=? AND revoked=0",(rid,))
+    c.execute("UPDATE artifact_scripts SET revoked=1,revision=revision+1,editor_actor=NULL WHERE artifact_id=? AND revoked=0",(rid,))
+    c.execute("UPDATE artifact_scripts SET editor_actor=NULL WHERE artifact_id=? AND editor_actor IS NOT NULL",(rid,))
     c.execute("UPDATE artifact_script_proposals SET status='invalidated',decided=CURRENT_TIMESTAMP WHERE artifact_id=? AND status='pending'",(rid,))
 
 

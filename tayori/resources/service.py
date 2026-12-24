@@ -203,6 +203,9 @@ def change_access(c,scope,actor,rid,target,action,role=None,admin=False):
         if action=="grant" and role not in GRANT_ROLES: raise ValueError("Invalid role")
         role=role if action=="grant" else "blocked"
         if action=="revoke": invalidate(c,rid,target)
+        elif LEVEL[role]<3:
+            from ..artifacts.scripts import invalidate_editor
+            invalidate_editor(c,rid,target)
         c.execute("INSERT INTO shared_grants VALUES(?,?,?,?) ON CONFLICT(resource_id,participant) DO UPDATE SET role=excluded.role,admin_managed=excluded.admin_managed",
                   (rid,target,role,int(admin)))
         audit(c,r,actor,action,{"target":target,"role":role},admin)
@@ -448,6 +451,8 @@ def admin_update_roster(scope,rid,roles,previous):
 def remove_participant(c,scope,name):
     """Called in the existing participant-removal transaction: prevent name reuse from reclaiming grants or ownership."""
     from ..artifacts.bindings import invalidate
+    from ..artifacts.scripts import forget_participant
+    forget_participant(c,scope,name)
     c.execute("DELETE FROM shared_producer_ids WHERE workspace=? AND participant=?",(scope,name))
     for r in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND owner=?",(scope,name)).fetchall():
         c.execute("UPDATE shared_resources SET owner=NULL WHERE id=?",(r["id"],))

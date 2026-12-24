@@ -267,20 +267,26 @@ Use `<a href="https://example.com/source">View source</a>` for static HTTPS link
 
 Artifacts can have interactive programs and externally maintained browser libraries
 without adding product-specific integrations or dependencies to Tayori. The
-artifact owner (or signed-in workspace user) registers a script manifest,
-then any authorized editor can place its declarative host:
+artifact owner (or signed-in workspace user) registers a script manifest.
+An authorized editor or assigner can also directly register an isolated
+script with no projected Data Hub fields (`data_fields: {}`), then place its declarative host:
 
 ```html
 <div data-tayori-script-widget="my_widget"></div>
 ```
 
 Use `set_artifact_script` / `list_artifact_scripts` / `revoke_artifact_script`,
-or the dashboard **Script widgets** panel. An artifact editor can draft the
-same manifest with `propose_artifact_script`. It remains non-executable and
-does not replace an existing registration until the artifact owner explicitly
-approves that exact proposal via `approve_artifact_script_proposal` or the
-signed-in user approves it in the dashboard. Owners can reject proposals
-without modifying existing widgets. A manifest contains:
+or the dashboard **Script widgets** panel. Ordinary no-data editor widgets
+need no per-script owner approval. An editor can revise or revoke its own
+direct no-data registration with the expected revision; it cannot overwrite
+or revoke a registration approved by the owner, another participant, or one
+that selects Data Hub fields. A revoked or downgraded editor does not retain
+script execution authority. For projected data or an owner-managed alias,
+use `propose_artifact_script` to draft the exact manifest. It remains inert
+until the artifact owner approves that exact proposal via
+`approve_artifact_script_proposal`, or the signed-in workspace user approves it
+in the dashboard. Owners can reject proposals without modifying existing widgets.
+A manifest contains:
 
 - `alias`: the unique widget name.
 - `libraries`: zero to eight exact public HTTPS files, each with
@@ -321,7 +327,7 @@ program runs in an independent opaque `allow-scripts` child iframe with its
 own CSP and only selected approved values, never the parent session,
 other projections or action/thumbnail bridge. Initial external script
 entrypoints are SRI checked. Scripts may intentionally transmit selected
-values to their approved asset origins, so approve only trusted code and
+values to their approved asset origins, so register only trusted code and
 destinations; origin declarations are browser network capabilities, not
 integrity guarantees for all subsequent data requests. There is no same-origin
 permission, arbitrary backend fetch, popup, top-navigation, worker or form
@@ -330,4 +336,4 @@ or removes the instance; prior externally received data cannot be recalled.
 
 The regression suite includes an unrelated interactive library plus a
 deliberately altered SRI digest and network/action/parent-access probes.
-Applications and their libraries remain outside the Tayori build; they are selected by the artifact owner at runtime.
+Applications and their libraries remain outside the Tayori build; authorized editors can add ordinary isolated widgets at runtime, while data-bearing widgets remain under explicit owner consent.

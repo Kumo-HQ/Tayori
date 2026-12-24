@@ -10,6 +10,10 @@ from ..resources import service as r
 from . import bindings, renderer, images, actions, thumbnails, scripts, script_document
 
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"}
+# Native same-origin form POSTs from a no-referrer page serialize Origin as
+# null in Chromium. Preserve the browser's actual origin for the trusted
+# authenticated admin HTML, while still sending no cross-site referrer.
+PAGE_HEADERS=HEADERS|{"Referrer-Policy":"same-origin"}
 
 VIEWER_JS = r"""
 (() => {
@@ -335,7 +339,7 @@ def install(app,current,origin,page):
                 action_sources=[dict(ch) for ch in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='channel' ORDER BY title,id",(user["id"],)) if r.LEVEL[r.effective(c,ch,a["owner"])]>=1]
                 action_hubs=[dict(h) for h in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='hub' ORDER BY title,id",(user["id"],))]
         except ValueError as exc: raise HTTPException(404,"Artifact not available") from exc
-        return page(viewer_markup(a,items,sources,action_items,action_sources,action_hubs,scripts.admin_list(user["id"],artifact_id),scripts.admin_list_proposals(user["id"],artifact_id)),dashboard=True,headers=HEADERS)
+        return page(viewer_markup(a,items,sources,action_items,action_sources,action_hubs,scripts.admin_list(user["id"],artifact_id),scripts.admin_list_proposals(user["id"],artifact_id)),dashboard=True,headers=PAGE_HEADERS)
 
     @app.get("/dashboard/artifact/{artifact_id}/bind",response_class=HTMLResponse)
     def pick_fields(request:Request,artifact_id:str,channel_id:str):
@@ -347,7 +351,7 @@ def install(app,current,origin,page):
             sources=bindings.admin_schema_sources(user["id"],artifact_id)
             source=next((ch for ch in sources if ch["id"]==channel_id),None)
             if source is None: raise ValueError("Channel schema not available")
-            return page(binding_picker(a,source,bindings.admin_bindings(user["id"],artifact_id)),dashboard=True,headers=HEADERS)
+            return page(binding_picker(a,source,bindings.admin_bindings(user["id"],artifact_id)),dashboard=True,headers=PAGE_HEADERS)
         except ValueError as exc: raise HTTPException(404,"Channel schema not available") from exc
 
     @app.post("/dashboard/artifact-schema-binding")
@@ -365,7 +369,7 @@ def install(app,current,origin,page):
             bindings.admin_bind_schema(user["id"],field("artifact_id"),field("channel_id"),alias,mapping,int(field("schema_version")),
                 int(field("record_limit","10")),int(field("revision:"+alias,"0")))
         except ValueError as exc:
-            return page("<section data-resource-activity='artifacts'><a class='resource-back' href='/dashboard/artifacts'>← Artifacts</a><div class='panel'><h1>Binding not saved</h1><p role='alert'>"+html.escape(str(exc))+"</p><p>Go back to revise the fields or reload if the schema changed.</p></div></section>",dashboard=True,status_code=400,headers=HEADERS)
+            return page("<section data-resource-activity='artifacts'><a class='resource-back' href='/dashboard/artifacts'>← Artifacts</a><div class='panel'><h1>Binding not saved</h1><p role='alert'>"+html.escape(str(exc))+"</p><p>Go back to revise the fields or reload if the schema changed.</p></div></section>",dashboard=True,status_code=400,headers=PAGE_HEADERS)
         return RedirectResponse("/dashboard/artifact/"+field("artifact_id"),303)
 
     @app.get("/dashboard/artifact/{artifact_id}/state")
@@ -433,7 +437,7 @@ def install(app,current,origin,page):
                     scripts.admin_set(user["id"],rid,manifest["alias"],manifest["libraries"],manifest["script"],manifest["data_fields"],manifest["asset_origins"],revision)
             else:raise ValueError("Invalid operation")
         except (ValueError,KeyError,TypeError,UnicodeError,RecursionError) as exc:
-            return page("<section data-resource-activity='artifacts'><a class='resource-back' href='/dashboard/artifacts'>← Artifacts</a><div class='panel'><h1>Script not saved</h1><p role='alert'>"+html.escape(str(exc))+"</p></div></section>",dashboard=True,status_code=400,headers=HEADERS)
+            return page("<section data-resource-activity='artifacts'><a class='resource-back' href='/dashboard/artifacts'>← Artifacts</a><div class='panel'><h1>Script not saved</h1><p role='alert'>"+html.escape(str(exc))+"</p></div></section>",dashboard=True,status_code=400,headers=PAGE_HEADERS)
         return RedirectResponse("/dashboard/artifact/"+rid,303)
 
     @app.get("/dashboard/artifact/{artifact_id}/image/{attachment_id}")

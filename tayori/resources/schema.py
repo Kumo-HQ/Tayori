@@ -48,6 +48,7 @@ def initialize(c):
             revision INTEGER NOT NULL, artifact_owner TEXT NOT NULL,
             manifest TEXT NOT NULL, binding_revisions TEXT NOT NULL,
             revoked INTEGER NOT NULL DEFAULT 0, admin_managed INTEGER NOT NULL DEFAULT 0,
+            editor_actor TEXT,
             PRIMARY KEY(artifact_id,alias)
         );
         CREATE TABLE IF NOT EXISTS artifact_script_proposals (
@@ -67,6 +68,11 @@ def initialize(c):
     for statement in sql.split(";"):
         if statement.strip():
             c.execute(statement)
+
+    # Existing registrations were owner/admin-approved; never give editors
+    # control of migrated aliases.
+    if "editor_actor" not in {row[1] for row in c.execute("PRAGMA table_info(artifact_scripts)")}:
+        c.execute("ALTER TABLE artifact_scripts ADD COLUMN editor_actor TEXT")
 
     # SQLite cannot alter a CHECK constraint in place. Preserve every existing grant.
     definition=c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='shared_grants'").fetchone()[0]

@@ -168,6 +168,8 @@ def invalidate(c, rid, target=None):
         invalidate_scripts(c,rid)
         c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND (artifact_id=? OR channel_id=?)",(rid,rid))
     else:
+        from .scripts import invalidate_editor
+        invalidate_editor(c,rid,target)
         c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND channel_id=? AND artifact_owner=?",(rid,target))
 
 def bounded_json(value,budget):
