@@ -196,7 +196,7 @@ def state(scope, artifact_id, known_version, forbidden_origins=()):
             payload["document"]=renderer.document(source,policy[0],policy[1])
         return payload,etag
 
-def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), action_hubs=(), script_items=()):
+def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), action_hubs=(), script_items=(), script_proposals=()):
     e=lambda x:html.escape(str(x),quote=True)
     rid=e(a["id"])
     controls=[]
@@ -217,7 +217,7 @@ def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), acti
       <div class='profile-actions'><button type='submit' class='secondary'>Choose fields</button></div></form>""" if sources else ""
     from ..web.resources import delete_control
     action_panel=action_markup(a,action_items,action_sources,action_hubs)
-    script_panel=script_markup(a,script_items)
+    script_panel=script_markup(a,script_items,script_proposals)
     return f"""<section class='view' id='artifacts'><div id='artifact-presentation'><div class='artifact-toolbar'><div><a class='artifact-back' href='/dashboard/artifacts'>← Artifacts</a><h1>{e(a['title'])}</h1></div>
     <div class='artifact-indicators'><small id='artifact-revision'>Loading revision</small><span class='credential-state'><i class='valid'></i><span id='artifact-status' role='status'>Connecting…</span></span>
     <button class='secondary' type='button' id='artifact-fullscreen' aria-pressed='false'>
@@ -225,7 +225,7 @@ def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), acti
     <div class='artifact-surface'><iframe id='artifact-frame' title='Dashboard: {e(a['title'])}' sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' referrerpolicy='no-referrer' data-state-url='/dashboard/artifact/{rid}/state'></iframe></div></div>
     <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}{picker}</details>{action_panel}{script_panel}{delete_control(a)}</section><script>{VIEWER_JS}</script>"""
 
-def script_markup(a,items):
+def script_markup(a,items,proposals=()):
     e=lambda x:html.escape(str(x),quote=True)
     rid=e(a["id"])
     rows=[]
@@ -241,10 +241,22 @@ def script_markup(a,items):
             <textarea name='manifest' rows='10' maxlength='90000' aria-label='Script manifest'>{details}</textarea>
             <div class='profile-actions'><button name='operation' value='set'>Save approved revision</button>
             <button class='danger-outline' name='operation' value='revoke'>Revoke</button></div></form></details>""")
+    pending=[]
+    for proposal in proposals:
+        if proposal["status"]!="pending":continue
+        manifest={k:proposal[k] for k in ("alias","libraries","script","data_fields","asset_origins","expected_revision")}
+        details=e(json.dumps(manifest,ensure_ascii=False,indent=2))
+        pending.append(f"""<details class='resource-schema'><summary>Pending: {e(proposal["alias"])} · {e(proposal["proposer"])}</summary>
+          <pre style='white-space:pre-wrap;overflow-wrap:anywhere'>{details}</pre>
+          <form method='post' action='/dashboard/artifact-script' class='profile-form'>
+            <input type='hidden' name='artifact_id' value='{rid}'><input type='hidden' name='proposal_id' value='{e(proposal["proposal_id"])}'>
+            <div class='profile-actions'><button name='operation' value='approve_proposal'>Approve exact proposal</button>
+            <button class='danger-outline' name='operation' value='reject_proposal'>Reject proposal</button></div></form></details>""")
     template=e(json.dumps({"alias":"my_widget","libraries":[],"script":"document.getElementById('app').textContent = 'Hello';","data_fields":{},"asset_origins":[]},indent=2))
     return f"""<details class='panel artifact-bindings'><summary>Script widgets ({len(items)})</summary>
       <p>These scripts execute in a separate opaque browser sandbox. Review the full script, pinned public libraries, selected fields and network origins before approving: an approved script can intentionally send its selected data to approved external hosts. Never approve an origin or script you do not trust.</p>
       {''.join(rows) or '<p>No scripts registered.</p>'}
+      {''.join(pending)}
       <details class='resource-schema'><summary>Register script widget</summary><form method='post' action='/dashboard/artifact-script' class='profile-form'>
       <input type='hidden' name='artifact_id' value='{rid}'><input type='hidden' name='expected_revision' value='0'>
       <textarea name='manifest' rows='10' maxlength='90000' aria-label='Script manifest'>{template}</textarea>
@@ -323,7 +335,7 @@ def install(app,current,origin,page):
                 action_sources=[dict(ch) for ch in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='channel' ORDER BY title,id",(user["id"],)) if r.LEVEL[r.effective(c,ch,a["owner"])]>=1]
                 action_hubs=[dict(h) for h in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='hub' ORDER BY title,id",(user["id"],))]
         except ValueError as exc: raise HTTPException(404,"Artifact not available") from exc
-        return page(viewer_markup(a,items,sources,action_items,action_sources,action_hubs,scripts.admin_list(user["id"],artifact_id)),dashboard=True,headers=HEADERS)
+        return page(viewer_markup(a,items,sources,action_items,action_sources,action_hubs,scripts.admin_list(user["id"],artifact_id),scripts.admin_list_proposals(user["id"],artifact_id)),dashboard=True,headers=HEADERS)
 
     @app.get("/dashboard/artifact/{artifact_id}/bind",response_class=HTMLResponse)
     def pick_fields(request:Request,artifact_id:str,channel_id:str):
@@ -402,16 +414,23 @@ def install(app,current,origin,page):
         def field(name,default=""):return form.get(name,[default])[0]
         rid=field("artifact_id")
         try:
-            manifest=json.loads(field("manifest"))
-            revision=int(field("expected_revision"))
-            if not isinstance(manifest,dict):raise ValueError("Expected manifest object")
-            if field("operation")=="revoke":
-                scripts.admin_revoke(user["id"],rid,manifest["alias"],revision)
-            elif field("operation")=="set":
-                if set(manifest)!={"alias","libraries","script","data_fields","asset_origins"}:raise ValueError("Invalid script manifest fields")
-                normalized=scripts.normalize(manifest["alias"],manifest["libraries"],manifest["script"],manifest["data_fields"],manifest["asset_origins"])
-                script_document.assert_external(normalized,[str(request.base_url),os.getenv("PUBLIC_URL","")])
-                scripts.admin_set(user["id"],rid,manifest["alias"],manifest["libraries"],manifest["script"],manifest["data_fields"],manifest["asset_origins"],revision)
+            operation=field("operation")
+            if operation=="approve_proposal":
+                pending=next((x for x in scripts.admin_list_proposals(user["id"],rid) if x["proposal_id"]==field("proposal_id") and x["status"]=="pending"),None)
+                if not pending:raise ValueError("Pending proposal unavailable")
+                script_document.assert_external(pending,[str(request.base_url),os.getenv("PUBLIC_URL","")])
+                scripts.admin_approve_proposal(user["id"],rid,field("proposal_id"))
+            elif operation=="reject_proposal":
+                scripts.admin_reject_proposal(user["id"],rid,field("proposal_id"))
+            elif operation in ("revoke","set"):
+                manifest=json.loads(field("manifest"));revision=int(field("expected_revision"))
+                if not isinstance(manifest,dict):raise ValueError("Expected manifest object")
+                if operation=="revoke":scripts.admin_revoke(user["id"],rid,manifest["alias"],revision)
+                else:
+                    if set(manifest)!={"alias","libraries","script","data_fields","asset_origins"}:raise ValueError("Invalid script manifest fields")
+                    normalized=scripts.normalize(manifest["alias"],manifest["libraries"],manifest["script"],manifest["data_fields"],manifest["asset_origins"])
+                    script_document.assert_external(normalized,[str(request.base_url),os.getenv("PUBLIC_URL","")])
+                    scripts.admin_set(user["id"],rid,manifest["alias"],manifest["libraries"],manifest["script"],manifest["data_fields"],manifest["asset_origins"],revision)
             else:raise ValueError("Invalid operation")
         except (ValueError,KeyError,TypeError,UnicodeError,RecursionError) as exc:
             return page("<section data-resource-activity='artifacts'><a class='resource-back' href='/dashboard/artifacts'>← Artifacts</a><div class='panel'><h1>Script not saved</h1><p role='alert'>"+html.escape(str(exc))+"</p></div></section>",dashboard=True,status_code=400,headers=HEADERS)

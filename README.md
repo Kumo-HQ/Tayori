@@ -275,7 +275,12 @@ then any authorized editor can place its declarative host:
 ```
 
 Use `set_artifact_script` / `list_artifact_scripts` / `revoke_artifact_script`,
-or the dashboard **Script widgets** panel. A manifest contains:
+or the dashboard **Script widgets** panel. An artifact editor can draft the
+same manifest with `propose_artifact_script`. It remains non-executable and
+does not replace an existing registration until the artifact owner explicitly
+approves that exact proposal via `approve_artifact_script_proposal` or the
+signed-in user approves it in the dashboard. Owners can reject proposals
+without modifying existing widgets. A manifest contains:
 
 - `alias`: the unique widget name.
 - `libraries`: zero to eight exact public HTTPS files, each with

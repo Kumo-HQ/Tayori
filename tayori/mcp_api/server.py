@@ -57,7 +57,9 @@ for tool in (get_attachment_download_urls, images.link_artifact_image, images.li
 for tool in (actions.bind_artifact_action, actions.list_artifact_actions, actions.approve_artifact_action, actions.revoke_artifact_action):
     mcp.tool()(tool)
 
-for tool in (scripts.set_artifact_script, scripts.list_artifact_scripts, scripts.revoke_artifact_script):
+for tool in (scripts.set_artifact_script, scripts.list_artifact_scripts, scripts.revoke_artifact_script,
+             scripts.propose_artifact_script, scripts.list_artifact_script_proposals,
+             scripts.approve_artifact_script_proposal, scripts.reject_artifact_script_proposal):
     mcp.tool()(tool)
 
 # FastMCP 1.12.4 does not expose descriptor metadata in its decorator.

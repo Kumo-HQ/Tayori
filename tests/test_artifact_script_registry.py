@@ -197,6 +197,104 @@ class ScriptRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"named object or array"):
             r.create_channel("Invalid marker",schema={"type":"object","properties":{"x":{"type":"string","x-tayori-bind":"json"}}})
 
+    def propose(self, alias="widget", revision=0):
+        return scripts.propose_artifact_script(self.a,alias,[LIBRARY],"window.render = data => data;",
+            {"value":"metrics.data"},["https://cdn.example.com"],revision)
+
+    def test_editor_proposal_inert_and_exact_owner_approval(self):
+        identity.set("editor")
+        draft=self.propose()
+        pid=draft["proposal_id"]
+        self.assertEqual(draft["status"],"pending")
+        self.assertEqual(draft["expected_revision"],0)
+        self.assertEqual(draft["proposer"],"editor")
+        self.assertEqual(scripts.list_artifact_scripts(self.a)["scripts"],[])
+        with r.transaction() as c:
+            a=r.resource(c,"alice",self.a)
+            self.assertIsNone(scripts.resolve(c,a,"widget"))
+        self.assertEqual(scripts.list_artifact_script_proposals(self.a)[0]["proposal_id"],pid)
+        with self.assertRaises(ValueError):
+            scripts.approve_artifact_script_proposal(self.a,pid)
+        identity.set("assigner")
+        self.assertEqual(scripts.list_artifact_script_proposals(self.a),[])
+        with self.assertRaises(ValueError):
+            scripts.approve_artifact_script_proposal(self.a,pid)
+        identity.set("viewer")
+        with self.assertRaises(ValueError):
+            scripts.list_artifact_script_proposals(self.a)
+        identity.set("owner")
+        self.assertEqual(scripts.list_artifact_script_proposals(self.a)[0]["script"],draft["script"])
+        result=scripts.approve_artifact_script_proposal(self.a,pid)
+        self.assertEqual(result["proposal"]["status"],"approved")
+        self.assertEqual(result["registration"]["revision"],1)
+        self.assertEqual(result["registration"]["script"],draft["script"])
+        self.assertEqual(self.widget_payload(),{"value":VALUE["public"]})
+        with self.assertRaises(ValueError):
+            scripts.approve_artifact_script_proposal(self.a,pid)
+
+    def test_proposal_stale_active_and_rejection_leave_script_unchanged(self):
+        self.register()
+        identity.set("assigner")
+        draft=self.propose(revision=1)
+        self.assertEqual(scripts.list_artifact_scripts(self.a)["scripts"][0]["revision"],1)
+        identity.set("owner")
+        self.register(1,fields={"new":"metrics.label"})
+        with self.assertRaisesRegex(ValueError,"revision conflict"):
+            scripts.approve_artifact_script_proposal(self.a,draft["proposal_id"])
+        self.assertEqual(self.widget_payload(),{"new":"Scalar label"})
+        rejected=scripts.reject_artifact_script_proposal(self.a,draft["proposal_id"])
+        self.assertEqual(rejected["proposal"]["status"],"rejected")
+        self.assertIsNone(rejected["registration"])
+        self.assertEqual(scripts.list_artifact_scripts(self.a)["scripts"][0]["revision"],2)
+        identity.set("editor")
+        draft=self.propose(revision=2)
+        self.assertEqual(scripts.reject_artifact_script_proposal(self.a,draft["proposal_id"])["proposal"]["status"],"rejected")
+
+    def test_proposal_binding_consent_rechecked_and_admin_flow(self):
+        identity.set("editor")
+        old=self.propose()
+        identity.set("producer")
+        b.revoke_artifact_binding(self.a,"metrics",2)
+        identity.set("owner")
+        b.bind_artifact_channel(self.a,"metrics",self.ch,{"data":"public"},3)
+        identity.set("producer")
+        b.approve_artifact_binding(self.a,"metrics",4)
+        identity.set("owner")
+        with self.assertRaisesRegex(ValueError,"consent changed"):
+            scripts.approve_artifact_script_proposal(self.a,old["proposal_id"])
+        with self.assertRaisesRegex(ValueError,"consent changed"):
+            scripts.admin_approve_proposal("alice",self.a,old["proposal_id"])
+        identity.set("editor")
+        new=self.propose()
+        self.assertEqual(len(scripts.admin_list_proposals("alice",self.a)),2)
+        applied=scripts.admin_approve_proposal("alice",self.a,new["proposal_id"])
+        self.assertTrue(applied["registration"]["admin_managed"])
+        self.assertEqual(applied["proposal"]["status"],"approved")
+        declined=scripts.admin_reject_proposal("alice",self.a,old["proposal_id"])
+        self.assertEqual(declined["proposal"]["status"],"rejected")
+        with self.assertRaises(ValueError):
+            scripts.admin_list_proposals("bob",self.a)
+
+    def test_proposal_author_revocation_transfer_and_cleanup(self):
+        identity.set("editor")
+        draft=self.propose()
+        identity.set("owner")
+        r.revoke_access(self.a,"editor")
+        with self.assertRaisesRegex(ValueError,"no longer authorized"):
+            scripts.approve_artifact_script_proposal(self.a,draft["proposal_id"])
+        r.grant_access(self.a,"editor","editor")
+        r.transfer_ownership(self.a,"assigner")
+        identity.set("assigner")
+        self.assertEqual(scripts.list_artifact_script_proposals(self.a)[0]["status"],"invalidated")
+        with self.assertRaises(ValueError):
+            scripts.approve_artifact_script_proposal(self.a,draft["proposal_id"])
+        r.transfer_ownership(self.a,"owner")
+        identity.set("owner")
+        self.assertEqual(scripts.list_artifact_script_proposals(self.a)[0]["status"],"invalidated")
+        r.delete_resource(self.a,True)
+        with r.transaction() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM artifact_script_proposals WHERE artifact_id=?",(self.a,)).fetchone()[0],0)
+
     def test_url_integrity_and_script_input_rules(self):
         self.assertEqual(scripts.public_url("https://CDN.EXAMPLE.COM:443/",True),"https://cdn.example.com")
         self.assertEqual(scripts.integrity(INTEGRITY),INTEGRITY)

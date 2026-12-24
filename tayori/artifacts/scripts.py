@@ -7,6 +7,7 @@ import base64
 import ipaddress
 import json
 import re
+import uuid
 from urllib.parse import urlsplit
 from typing import Literal
 from typing_extensions import TypedDict
@@ -16,6 +17,8 @@ from ..resources import service as r
 from . import bindings
 
 MAX_SCRIPTS = 8
+MAX_PENDING_PROPOSALS = 8
+MAX_PROPOSAL_HISTORY = 24
 MAX_LIBRARIES = 8
 MAX_ORIGINS = 8
 MAX_DATA_FIELDS = 8
@@ -206,16 +209,21 @@ def project_data(record,projections):
     return result
 
 
-def _set(c,a,actor,alias,libraries,script,data_fields,asset_origins,expected_revision,admin=False):
-    if a["kind"]!="artifact" or not a["owner"] or not r.owner_exists(c,a["workspace"],a["owner"]):
-        raise ValueError("Artifact owner unavailable")
-    manifest=normalize(alias,libraries,script,data_fields,asset_origins)
+def _pins(c,a,manifest):
     pins={}
     for name,path in manifest["data_fields"].items():
         binding=binding_matches(c,a,path)
         if not binding:
             raise ValueError("Script data must reference currently approved projection fields")
         pins[name]={"revision":binding["revision"],"channel_id":binding["channel_id"]}
+    return pins
+
+
+def _set(c,a,actor,alias,libraries,script,data_fields,asset_origins,expected_revision,admin=False):
+    if a["kind"]!="artifact" or not a["owner"] or not r.owner_exists(c,a["workspace"],a["owner"]):
+        raise ValueError("Artifact owner unavailable")
+    manifest=normalize(alias,libraries,script,data_fields,asset_origins)
+    pins=_pins(c,a,manifest)
     old=entry(c,a["id"],alias)
     if (old["revision"] if old else 0)!=expected_revision:
         raise ValueError("Script revision conflict; list scripts first")
@@ -301,3 +309,125 @@ def invalidate(c,rid):
     """An ownership transfer cannot reactivate a prior owner's script."""
 
     c.execute("UPDATE artifact_scripts SET revoked=1,revision=revision+1 WHERE artifact_id=? AND revoked=0",(rid,))
+    c.execute("UPDATE artifact_script_proposals SET status='invalidated',decided=CURRENT_TIMESTAMP WHERE artifact_id=? AND status='pending'",(rid,))
+
+
+
+def proposal_entry(c,artifact_id,proposal_id):
+    row=c.execute("SELECT * FROM artifact_script_proposals WHERE artifact_id=? AND proposal_id=?",(artifact_id,proposal_id)).fetchone()
+    return dict(row) if row else None
+
+
+def describe_proposal(row):
+    """The immutable proposal includes its full source for informed review."""
+    return {key:row[key] for key in ("proposal_id","artifact_id","alias","proposer","expected_revision","status","created","decided")} | json.loads(row["manifest"])
+
+
+def _prune_proposals(c,artifact_id):
+    # Keep pending proposals intact and a small bounded decision history; audit
+    # events retain IDs and decisions separately.
+    c.execute("""DELETE FROM artifact_script_proposals WHERE artifact_id=? AND status!='pending'
+                 AND proposal_id NOT IN (SELECT proposal_id FROM artifact_script_proposals
+                    WHERE artifact_id=? AND status!='pending' ORDER BY decided DESC,proposal_id DESC LIMIT ?)""",
+              (artifact_id,artifact_id,MAX_PROPOSAL_HISTORY))
+
+
+def propose_artifact_script(artifact_id: str, alias: str, libraries: list[Library], script: str,
+                            data_fields: dict[str,str], asset_origins: list[str], expected_revision: int=0) -> dict:
+    """Artifact editor/assigner: draft an immutable generic script manifest for owner/user review. A proposal is inert, never executes code, changes the active registration or grants access. Supply its current registration revision (zero for a new alias). The owner must approve the exact proposal; selected fields and binding consent are rechecked on approval."""
+    with r.transaction(True) as c:
+        scope,actor=r.principal(c)
+        a=r.require(c,scope,artifact_id,actor,3,"artifact")
+        if not a["owner"] or not r.owner_exists(c,scope,a["owner"]):
+            raise ValueError("Artifact owner unavailable")
+        manifest=normalize(alias,libraries,script,data_fields,asset_origins)
+        old=entry(c,artifact_id,alias)
+        if (old["revision"] if old else 0)!=expected_revision:
+            raise ValueError("Script revision conflict; list scripts first")
+        if not old and c.execute("SELECT count(*) FROM artifact_scripts WHERE artifact_id=?",(artifact_id,)).fetchone()[0]>=MAX_SCRIPTS:
+            raise ValueError("Artifact script limit reached")
+        pins=_pins(c,a,manifest)
+        if c.execute("SELECT count(*) FROM artifact_script_proposals WHERE artifact_id=? AND status='pending'",(artifact_id,)).fetchone()[0]>=MAX_PENDING_PROPOSALS:
+            raise ValueError("Pending script proposal limit reached; decide or discard earlier proposals")
+        proposal_id=str(uuid.uuid4())
+        c.execute("""INSERT INTO artifact_script_proposals(proposal_id,artifact_id,alias,artifact_owner,proposer,
+                     expected_revision,manifest,binding_revisions,status) VALUES(?,?,?,?,?,?,?,?,'pending')""",
+                  (proposal_id,artifact_id,alias,a["owner"],actor,expected_revision,
+                   json.dumps(manifest,ensure_ascii=False,sort_keys=True),json.dumps(pins,sort_keys=True)))
+        r.check_storage(c,scope)
+        r.audit(c,a,actor,"script_proposed",{"proposal_id":proposal_id,"alias":alias,"expected_revision":expected_revision})
+        return describe_proposal(proposal_entry(c,artifact_id,proposal_id))
+
+
+def list_artifact_script_proposals(artifact_id: str) -> list[dict]:
+    """Review pending and recently decided script proposals. The owner sees all; editors/assigners see only their own. Viewers cannot read an unapproved draft."""
+    with r.transaction() as c:
+        scope,actor=r.principal(c)
+        a=r.require(c,scope,artifact_id,actor,3,"artifact")
+        rows=c.execute("SELECT * FROM artifact_script_proposals WHERE artifact_id=? AND (? OR proposer=?) ORDER BY created DESC,proposal_id DESC",
+                       (artifact_id,int(actor==a["owner"]),actor))
+        return [describe_proposal(dict(row)) for row in rows]
+
+
+def admin_list_proposals(scope,artifact_id):
+    with r.transaction() as c:
+        a=r.resource(c,scope,artifact_id)
+        if a["kind"]!="artifact":
+            raise ValueError("Not an artifact")
+        return [describe_proposal(dict(row)) for row in c.execute(
+            "SELECT * FROM artifact_script_proposals WHERE artifact_id=? ORDER BY created DESC,proposal_id DESC",(artifact_id,))]
+
+
+def _decide(c,a,actor,proposal_id,approve,admin=False):
+    row=proposal_entry(c,a["id"],proposal_id)
+    if a["kind"]!="artifact" or not row or row["status"]!="pending":
+        raise ValueError("Pending script proposal not found or accessible")
+    if not admin and (actor!=a["owner"] if approve else actor not in (a["owner"],row["proposer"])):
+        raise ValueError("Only the artifact owner can approve; the owner or proposer can reject")
+    if approve:
+        if not a["owner"] or a["owner"]!=row["artifact_owner"] or not r.owner_exists(c,a["workspace"],a["owner"]):
+            raise ValueError("Artifact ownership changed; a new proposal is required")
+        # An editor losing edit access invalidates the authorization to approve
+        # their then-pending draft. The owner may register reviewed code directly.
+        if not r.owner_exists(c,a["workspace"],row["proposer"]) or r.LEVEL[r.effective(c,a,row["proposer"])]<3:
+            raise ValueError("Proposal author is no longer authorized; create a new proposal")
+        manifest=json.loads(row["manifest"])
+        # Exact approved source and audience semantics cannot silently change.
+        if _pins(c,a,manifest)!=json.loads(row["binding_revisions"]):
+            raise ValueError("Projection consent changed; create a new script proposal")
+        result=_set(c,a,actor,row["alias"],manifest["libraries"],manifest["script"],
+                    manifest["data_fields"],manifest["asset_origins"],row["expected_revision"],admin=admin)
+    else:
+        result=None
+    status="approved" if approve else "rejected"
+    c.execute("UPDATE artifact_script_proposals SET status=?,decided=CURRENT_TIMESTAMP WHERE proposal_id=?",
+              (status,proposal_id))
+    r.audit(c,a,actor,"script_proposal_"+status,{"proposal_id":proposal_id,"alias":row["alias"],
+        **({"revision":result["revision"]} if result else {})},admin)
+    decided=describe_proposal(proposal_entry(c,a["id"],proposal_id))
+    _prune_proposals(c,a["id"])
+    return {"proposal":decided,"registration":result}
+
+
+def approve_artifact_script_proposal(artifact_id: str, proposal_id: str) -> dict:
+    """Artifact owner only: approve an exact immutable pending proposal. Its active-registration revision, projected data consent and owner must still match. No source supplied by the approver is substituted."""
+    with r.transaction(True) as c:
+        scope,actor=r.principal(c)
+        return _decide(c,r.require(c,scope,artifact_id,actor,4,"artifact"),actor,proposal_id,True)
+
+
+def reject_artifact_script_proposal(artifact_id: str, proposal_id: str) -> dict:
+    """Reject/discard an exact pending draft as artifact owner or its proposer. This never revokes or changes an active widget."""
+    with r.transaction(True) as c:
+        scope,actor=r.principal(c)
+        return _decide(c,r.require(c,scope,artifact_id,actor,3,"artifact"),actor,proposal_id,False)
+
+
+def admin_approve_proposal(scope,artifact_id,proposal_id):
+    with r.transaction(True) as c:
+        return _decide(c,r.resource(c,scope,artifact_id),scope,proposal_id,True,admin=True)
+
+
+def admin_reject_proposal(scope,artifact_id,proposal_id):
+    with r.transaction(True) as c:
+        return _decide(c,r.resource(c,scope,artifact_id),scope,proposal_id,False,admin=True)

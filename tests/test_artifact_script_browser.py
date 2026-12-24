@@ -81,13 +81,19 @@ class ScriptWidgetsBrowser(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{"DATABASE_PATH":os.path.join(temp,"script.db")}):
             initialize_database(lambda c:None)
             run("INSERT INTO participants(owner,name) VALUES (?,?)",("test","owner"))
+            run("INSERT INTO participants(owner,name) VALUES (?,?)",("test","editor"))
             ws=workspace.set("test");who=identity.set("owner")
             sock=socket.socket();sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
             a=r.create_artifact("Script widgets")["id"]
             ch=r.create_channel("Chart data",schema={"type":"object","properties":{"cpu":{"type":"number"},"private":{"type":"string"}}})["id"]
             r.publish_channel(ch,{"cpu":23,"private":"not selected"},0)
             bindings.bind_artifact_channel(a,"metrics",ch,{"cpu":"cpu","private":"private"})
-            scripts.set_artifact_script(a,"chart",[{"url":CHART_URL,"integrity":sri(CHART_LIB),"type":"classic"}],CHART_SCRIPT,{"selected":"metrics.cpu"},["https://assets.example.com"])
+            r.grant_access(a,"editor","editor")
+            token=identity.set("editor")
+            proposal=scripts.propose_artifact_script(a,"chart",[{"url":CHART_URL,"integrity":sri(CHART_LIB),"type":"classic"}],CHART_SCRIPT,{"selected":"metrics.cpu"},["https://assets.example.com"])
+            identity.reset(token)
+            self.assertEqual(proposal["status"],"pending")
+            self.assertFalse(scripts.list_artifact_scripts(a)["scripts"])
             # Deliberately incorrect integrity must not execute that library.
             scripts.set_artifact_script(a,"tampered",[{"url":CHART_URL,"integrity":sri(b"tampered"),"type":"classic"}],"document.getElementById('app').textContent=typeof ChartDemo;",{},[])
             question=r.create_channel("Question")["id"]
@@ -135,6 +141,10 @@ class ScriptWidgetsBrowser(unittest.TestCase):
                             screen.route("https://raw.githubusercontent.com/Kumo-HQ/cooking-catalog/main/**",route_catalog)
                         screen.goto(f"http://127.0.0.1:{port}/dashboard/artifact/{a}",wait_until="domcontentloaded")
                         outer=screen.frame_locator("#artifact-frame")
+                        expect(outer.locator("#chart")).to_contain_text("awaiting owner registration")
+                        screen.locator("summary").filter(has_text="Script widgets (").click()
+                        screen.locator("summary").filter(has_text="Pending: chart").click()
+                        screen.get_by_role("button",name="Approve exact proposal").click()
                         chart=outer.frame_locator("#chart iframe")
                         expect(chart.get_by_role("button",name="Chart: 23")).to_be_visible(timeout=15000)
                         expect(chart.locator("#security")).to_have_text("blocked,blocked,blocked,blocked")
@@ -182,7 +192,7 @@ class ScriptWidgetsBrowser(unittest.TestCase):
                         self.assertEqual(chart.locator("body").evaluate("el=>TayoriWidget.data"),{"selected":None})
                         chart.get_by_role("button",name="Try self navigation").click()
                         screen.wait_for_timeout(600);self.assertEqual(bad_requests,[])
-                        scripts.revoke_artifact_script(a,"chart",1)
+                        scripts.admin_revoke("test",a,"chart",1)
                         expect(outer.locator("#chart")).to_contain_text("awaiting owner registration",timeout=12000)
                         self.assertIsNone(screen.evaluate("window.__unsafe"))
                     finally:browser.close()
