@@ -9,6 +9,7 @@ ALLOWED = frozenset("main section article aside header footer nav div span a p h
 VOID = frozenset(("hr","br","img","col"))
 DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea title noembed noframes plaintext select button form audio video canvas".split())
 ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image data-tayori-image-field data-tayori-thumbnail data-tayori-thumbnail-field data-tayori-action".split())
+SCRIPT_ALIAS = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 IMAGE_ID = re.compile(r"[0-9a-f-]{36}\Z")
 
 def safe_css(css):
@@ -51,6 +52,7 @@ class Template(HTMLParser):
         self.in_style=False
         self.styles=[]
         self.css=[]
+        self.script_aliases=set()
 
     def handle_starttag(self,tag,attrs):
         if self.discard:
@@ -68,6 +70,13 @@ class Template(HTMLParser):
         safe={}
         for k,v in attrs:
             if k in ATTR and v is not None and (k!="style" or safe_css(v)): safe[k]=v
+        if tag=="div":
+            alias=dict(attrs).get("data-tayori-script-widget")
+            if alias and SCRIPT_ALIAS.fullmatch(alias) and alias not in ("__proto__","constructor","prototype"):
+                safe["data-tayori-script-widget"]=alias
+                self.script_aliases.add(alias)
+                for key in ("data-tayori-action","data-tayori-repeat","data-tayori-text"):
+                    safe.pop(key,None)
         if tag=="a":
             raw=dict(attrs)
             if raw.get("data-tayori-href-field"):
@@ -238,8 +247,58 @@ RUNTIME = r"""
     }
     for(const host of actionViews.keys())if(!host.isConnected)actionViews.delete(host);
   }
+  // Untrusted widget code runs only inside an independent opaque sandbox.
+  // It never shares this frame's action/thumbnail bridge or receives all data.
+  const scriptViews=new Map();
+  const sendScriptData=entry=>entry.frame.contentWindow?.postMessage({type:'tayori:widget-data',data:entry.data},'*');
+  function renderScriptWidgets(widgets){
+    const remove=entry=>{entry.frame.remove();URL.revokeObjectURL(entry.url)};
+    for(const [host,entry] of scriptViews) if(!host.isConnected){remove(entry);scriptViews.delete(host);}
+    const seen=new Set();
+    for(const host of elements(root,'div[data-tayori-script-widget]')){
+      if(host.closest('template'))continue;
+      const alias=host.getAttribute('data-tayori-script-widget');
+      const spec=!seen.has(alias)&&seen.size<8&&own(widgets,alias)?widgets[alias]:null;
+      seen.add(alias);
+      const previous=scriptViews.get(host);
+      if(!spec || !(spec.blob instanceof Blob) || spec.blob.size>262144){
+        if(previous){remove(previous);scriptViews.delete(host);}
+        if(!host.querySelector('[data-tayori-widget-unavailable]')){
+          const note=document.createElement('p');note.setAttribute('data-tayori-widget-unavailable','');note.textContent='Script widget unavailable · awaiting owner registration';host.replaceChildren(note);
+        }
+        continue;
+      }
+      const key=JSON.stringify([spec.revision,spec.access_key]);
+      if(previous && previous.key===key){
+        const next=JSON.stringify(spec.data);if(previous.fingerprint!==next){previous.data=spec.data;previous.fingerprint=next;sendScriptData(previous);}
+        continue;
+      }
+      if(previous)remove(previous);
+      const child=document.createElement('iframe');
+      child.title='Script widget: '+alias;
+      child.setAttribute('sandbox','allow-scripts');
+      child.setAttribute('referrerpolicy','no-referrer');
+      child.setAttribute('allow',"camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; usb 'none'; serial 'none'; clipboard-read 'none'; clipboard-write 'none'");
+      child.style.cssText='display:block;width:100%;height:480px;min-height:100px;border:0';
+      const entry={key,frame:child,url:URL.createObjectURL(spec.blob),data:spec.data,fingerprint:JSON.stringify(spec.data)};
+      scriptViews.set(host,entry);
+      child.addEventListener('load',()=>{if(scriptViews.get(host)===entry)sendScriptData(entry)});
+      child.src=entry.url;host.replaceChildren(child);
+    }
+  }
   window.addEventListener('message',event=>{
-    if(event.source!==parent || !event.data) return;
+    if(!event.data)return;
+    if(event.source!==parent){
+      // Accept only bounded layout hints from the exact registered child.
+      if(event.origin!=='null') return;
+      for(const [host,entry] of scriptViews) if(event.source===entry.frame.contentWindow && host.isConnected){
+        if(event.data.type==='tayori:widget-ready')sendScriptData(entry);
+        if(event.data.type==='tayori:widget-height' && typeof event.data.height==='number' && Number.isFinite(event.data.height))
+          entry.frame.style.height=Math.max(100,Math.min(1800,event.data.height))+'px';
+        break;
+      }
+      return;
+    }
     if(event.data.type==='tayori:thumbnail-result'){
       const {key,blob}=event.data;
       if(!(blob instanceof Blob)){
@@ -288,20 +347,30 @@ RUNTIME = r"""
     updateImages(event.data.images || {});
     showThumbnails();
     renderActions(event.data.actions || {},event.data.artifactRevision);
+    renderScriptWidgets(event.data.scriptWidgets || {});
     document.documentElement.dataset.theme=event.data.theme==='dark'?'dark':'light';
   });
 })();
 """
 
-def document(source):
+def document(source,script_urls=(),asset_origins=()):
     parser=Template()
     parser.feed(source or "")
     parser.close()
     body,css=parser.result()
     nonce=secrets.token_urlsafe(24)
-    csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src blob:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    # Blob documents created in the opaque frame inherit this CSP. Only
+    # explicitly registered scripts/assets are admitted, and each child adds
+    # its own narrower independent policy. Authored HTML still cannot insert
+    # script/iframe tags or handlers in this trusted declarative frame.
+    child_src='blob:' if parser.script_aliases else "'none'"
+    script_src=" ".join(["data:",*script_urls]) if parser.script_aliases else ""
+    assets=" ".join(asset_origins) if parser.script_aliases else ""
+    image_src="blob:"+(" data: "+assets if parser.script_aliases else "")
+    network_src=assets or "'none'"
+    csp=f"default-src 'none'; script-src 'nonce-{nonce}' {script_src}; style-src 'unsafe-inline'; img-src {image_src}; font-src {network_src}; media-src {network_src}; connect-src {network_src}; object-src 'none'; worker-src 'none'; frame-src {child_src}; base-uri 'none'; form-action 'none'"
     # This document is only assigned to an iframe with sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox", never served as same-origin HTML.
-    return ("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    return ("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='referrer' content='no-referrer'>"
             "<meta http-equiv='Content-Security-Policy' content=\""+html.escape(csp,quote=True)+"\">"
             "<style>:root{color-scheme:light dark;--ink:#263b50;--surface:#f5f8fb;--accent:#315f91}"
             ":root[data-theme=dark]{color-scheme:dark;--ink:#dce7f5;--surface:#182635;--accent:#a6c8ef}"

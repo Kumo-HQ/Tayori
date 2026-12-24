@@ -43,6 +43,21 @@ def initialize(c):
             schema_json TEXT, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY(resource_id,version)
         );
+        CREATE TABLE IF NOT EXISTS artifact_scripts (
+            artifact_id TEXT NOT NULL, alias TEXT NOT NULL,
+            revision INTEGER NOT NULL, artifact_owner TEXT NOT NULL,
+            manifest TEXT NOT NULL, binding_revisions TEXT NOT NULL,
+            revoked INTEGER NOT NULL DEFAULT 0, admin_managed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(artifact_id,alias)
+        );
+        CREATE TABLE IF NOT EXISTS artifact_script_proposals (
+            proposal_id TEXT PRIMARY KEY, artifact_id TEXT NOT NULL, alias TEXT NOT NULL,
+            artifact_owner TEXT NOT NULL, proposer TEXT NOT NULL, expected_revision INTEGER NOT NULL,
+            manifest TEXT NOT NULL, binding_revisions TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','invalidated')),
+            created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, decided TEXT
+        );
+        CREATE INDEX IF NOT EXISTS artifact_script_proposals_artifact ON artifact_script_proposals(artifact_id,status,created,proposal_id);
         CREATE TABLE IF NOT EXISTS shared_operations (
             resource_id TEXT NOT NULL, actor TEXT NOT NULL, operation_key TEXT NOT NULL,
             fingerprint TEXT NOT NULL, version INTEGER NOT NULL,

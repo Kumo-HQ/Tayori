@@ -236,7 +236,9 @@ def list_activity(resource_id: str, before: int | None=None) -> list[dict]:
 def check_storage(c,scope):
     versions=c.execute("SELECT coalesce(sum(length(CAST(v.value AS BLOB))),0) FROM shared_versions v JOIN shared_resources r ON r.id=v.resource_id WHERE r.workspace=?",(scope,)).fetchone()[0]
     records=c.execute("SELECT coalesce(sum(length(CAST(v.value AS BLOB))),0) FROM shared_records v JOIN shared_resources r ON r.id=v.resource_id WHERE r.workspace=?",(scope,)).fetchone()[0]
-    if versions+records>100*1024*1024: raise ValueError("Workspace data storage limit reached")
+    scripts=c.execute("SELECT coalesce(sum(length(CAST(s.manifest AS BLOB))+length(CAST(s.binding_revisions AS BLOB))),0) FROM artifact_scripts s JOIN shared_resources r ON r.id=s.artifact_id WHERE r.workspace=?",(scope,)).fetchone()[0]
+    proposals=c.execute("SELECT coalesce(sum(length(CAST(p.manifest AS BLOB))+length(CAST(p.binding_revisions AS BLOB))),0) FROM artifact_script_proposals p JOIN shared_resources r ON r.id=p.artifact_id WHERE r.workspace=?",(scope,)).fetchone()[0]
+    if versions+records+scripts+proposals>100*1024*1024: raise ValueError("Workspace data storage limit reached")
 
 def write_version(c,r,actor,raw,expected_version):
     if expected_version != r["version"]: raise ValueError("Version conflict; read latest version before editing")
@@ -394,6 +396,8 @@ def _delete_resource(c,r,actor,admin=False):
     c.execute("DELETE FROM artifact_bindings WHERE artifact_id=? OR channel_id=?",(rid,rid))
     c.execute("DELETE FROM artifact_actions WHERE artifact_id=? OR input_channel_id=? OR output_channel_id=?",(rid,rid,rid))
     c.execute("DELETE FROM artifact_images WHERE artifact_id=?",(rid,))
+    c.execute("DELETE FROM artifact_scripts WHERE artifact_id=?",(rid,))
+    c.execute("DELETE FROM artifact_script_proposals WHERE artifact_id=?",(rid,))
     for table in ("shared_grants","shared_activity","shared_versions","shared_records","channel_schema_versions","shared_operations"):
         c.execute(f"DELETE FROM {table} WHERE resource_id=?",(rid,))
     c.execute("DELETE FROM shared_resources WHERE workspace=? AND id=?",(r["workspace"],rid))

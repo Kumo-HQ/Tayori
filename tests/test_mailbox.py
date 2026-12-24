@@ -151,6 +151,9 @@ class NativeAttachment(unittest.TestCase):
                 "bind_artifact_channel", "list_artifact_bindings", "approve_artifact_binding", "revoke_artifact_binding", "get_artifact_data",
                 "get_attachment_download_urls", "link_artifact_image", "list_artifact_images", "unlink_artifact_image", "prepare_binary_upload", "import_external_file", "delete_resource",
                 "bind_artifact_action", "list_artifact_actions", "approve_artifact_action", "revoke_artifact_action",
+                "set_artifact_script", "list_artifact_scripts", "revoke_artifact_script",
+                "propose_artifact_script", "list_artifact_script_proposals",
+                "approve_artifact_script_proposal", "reject_artifact_script_proposal",
             ])
 
             self.assertIn("responsive",tools["create_artifact"]["description"])
