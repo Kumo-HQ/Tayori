@@ -262,3 +262,67 @@ The authenticated browser requests visible previews by opaque reference, and the
 ### Clickable artifact links
 
 Use `<a href="https://example.com/source">View source</a>` for static HTTPS links. For a Data Hub snapshot use `<a data-tayori-href-field="alias.permalink">View source</a>`, or `item.permalink` inside a collection template. Only approved projected scalar URLs are resolved; missing, revoked or invalid values have no clickable destination. Every link opens a separate browser tab with no opener or referrer. The original iframe stays opaque and cannot navigate the parent, make direct resource requests, or execute author-supplied JavaScript. Non-HTTPS URLs, credentials, download and ping attributes and author-selected targets are not supported.
+
+### Generic script widgets
+
+Artifacts can have interactive programs and externally maintained browser libraries
+without adding product-specific integrations or dependencies to Tayori. The
+artifact owner (or signed-in workspace user) registers a script manifest,
+then any authorized editor can place its declarative host:
+
+```html
+<div data-tayori-script-widget="my_widget"></div>
+```
+
+Use `set_artifact_script` / `list_artifact_scripts` / `revoke_artifact_script`,
+or the dashboard **Script widgets** panel. A manifest contains:
+
+- `alias`: the unique widget name.
+- `libraries`: zero to eight exact public HTTPS files, each with
+  `{"url":"https://cdn.example.com/package@1.2.3/bundle.js","integrity":"sha256-...","type":"module"}`.
+  Provide the actual SHA-256/384/512 SRI of each bundled self-contained file;
+  the browser blocks mismatches. A `classic` script can also be declared.
+  Pin the exact versions/bytes, not a moving release or a directory URL.
+- `script`: JavaScript source (up to 32 KiB). It is run in its own sandbox
+  document, not the authored dashboard HTML.
+- `data_fields`: explicit mapping of local names to already approved projected
+  paths, e.g. `{"selected":"metrics.cpu"}`; collection bindings use `alias.items`.
+  To share a bounded object/array, a channel owner opts in at that named schema
+  field with `{"type":"object","x-tayori-bind":"json"}`. Ordinary objects remain
+  unbindable. JSON projections are limited to 64 KiB and 4096 nodes per field.
+- `asset_origins`: exact public HTTPS origins the script may use for browser
+  fetches, raster images, fonts or media. They are separate from executable
+  library URLs. No arbitrary backend request/proxy or image upload is needed.
+- `expected_revision`: 0 for registration, otherwise the last observed
+  revision. Revising consent replaces the registration.
+
+Simple generic program:
+
+```js
+const root = document.getElementById('app');
+const button = document.createElement('button');
+root.append(button);
+let value = 0;
+TayoriWidget.subscribe(data => {
+  value = data?.selected ?? 0;
+  button.textContent = String(value);
+});
+button.onclick = () => { button.textContent = String(++value); };
+```
+
+The existing dashboard stays declarative: raw author script/iframe, event
+handlers, forms and remote resources remain stripped. Each registered
+program runs in an independent opaque `allow-scripts` child iframe with its
+own CSP and only selected approved values, never the parent session,
+other projections or action/thumbnail bridge. Initial external script
+entrypoints are SRI checked. Scripts may intentionally transmit selected
+values to their approved asset origins, so approve only trusted code and
+destinations; origin declarations are browser network capabilities, not
+integrity guarantees for all subsequent data requests. There is no same-origin
+permission, arbitrary backend fetch, popup, top-navigation, worker or form
+capability. Replacing/revoking a script or its bound consent reconstructs
+or removes the instance; prior externally received data cannot be recalled.
+
+The regression suite includes an unrelated interactive library plus a
+deliberately altered SRI digest and network/action/parent-access probes.
+Applications and their libraries remain outside the Tayori build; they are selected by the artifact owner at runtime.

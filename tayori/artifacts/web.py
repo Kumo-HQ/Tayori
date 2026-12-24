@@ -2,11 +2,12 @@
 import hashlib
 import html
 import json
+import os
 from urllib.parse import parse_qs
 from fastapi import Request, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from ..resources import service as r
-from . import bindings, renderer, images, actions, thumbnails
+from . import bindings, renderer, images, actions, thumbnails, scripts, script_document
 
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"}
 
@@ -55,9 +56,33 @@ VIEWER_JS = r"""
    }
  });
  let thumbnailRefs={}, thumbnailAssets=new Map(), thumbnailPending=new Set();
- let version=-1, etag='', latest={}, choices={}, submitting=false, assets=Object.create(null), loaded=false, stopped=false, timer, active=false, liveLabel='Live';
+ let scriptWidgets=Object.create(null),scriptAssets=new Map();
+ function clearScripts(){scriptAssets.clear();scriptWidgets=Object.create(null);}
+ async function loadScripts(incoming){
+   const next=Object.create(null), keep=new Set();
+   await Promise.all(Object.entries(incoming||{}).slice(0,8).map(async ([alias,spec])=>{
+     if(!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(alias)||!Number.isInteger(spec?.revision)||spec.revision<1)return;
+     const key=alias+':'+spec.revision;
+     keep.add(key);
+     try{
+       let blob=scriptAssets.get(key);
+       if(!blob){
+         const response=await fetch(url.replace(/\/state$/,'/script-widget/')+alias+'/'+spec.revision,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(10000)});
+         if(!response.ok)return;
+         const bytes=await response.arrayBuffer();
+         if(bytes.byteLength>262144)return;
+         blob=new Blob([bytes],{type:'text/html'});
+         scriptAssets.set(key,blob);
+       }
+       next[alias]={revision:spec.revision,access_key:spec.access_key,data:spec.data,blob};
+     }catch{/* A revoked or invalid registration remains unavailable. */}
+   }));
+   for(const key of scriptAssets.keys())if(!keep.has(key))scriptAssets.delete(key);
+   scriptWidgets=next;
+ }
+ let version=-1, scriptPolicy='', etag='', latest={}, choices={}, submitting=false, assets=Object.create(null), loaded=false, stopped=false, timer, active=false, liveLabel='Live';
  const send=()=>{if(loaded && frame.contentWindow) frame.contentWindow.postMessage({
-   type:'tayori:artifact-data',bindings:latest,actions:choices,artifactRevision:version,images:assets,thumbnails:thumbnailRefs,theme:document.documentElement.dataset.theme
+   type:'tayori:artifact-data',bindings:latest,actions:choices,artifactRevision:version,images:assets,thumbnails:thumbnailRefs,scriptWidgets,theme:document.documentElement.dataset.theme
  },'*')};
  frame.addEventListener('load',()=>{loaded=true;send()});
  new MutationObserver(send).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
@@ -103,7 +128,7 @@ VIEWER_JS = r"""
    if(document.hidden){active=false;schedule();return;}
    try{
      const res=await fetch(url+'?known_version='+version,{credentials:'same-origin',cache:'no-store',headers:etag?{'If-None-Match':etag}:{},signal:AbortSignal.timeout(10000)});
-     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();stopped=true;status.textContent='Artifact unavailable or access revoked.';return;}
+     if(res.status===401 || res.status===404){frame.srcdoc='';latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();clearScripts();stopped=true;status.textContent='Artifact unavailable or access revoked.';return;}
      if(res.status===304){status.textContent=liveLabel;return;}
      if(!res.ok)throw Error('Refresh failed');
      const state=await res.json();
@@ -121,25 +146,26 @@ VIEWER_JS = r"""
        }
      }
      assets=incoming;
-     if(state.version!==version){
+     await loadScripts(state.script_widgets);
+     if(state.version!==version || state.script_policy!==scriptPolicy){
        if(typeof state.document!=='string')throw Error('Missing layout');
-       version=state.version;loaded=false;frame.srcdoc=state.document;revision.textContent='Revision '+version;
+       version=state.version;scriptPolicy=state.script_policy;loaded=false;frame.srcdoc=state.document;revision.textContent='Revision '+version;
      } else send();
      etag=res.headers.get('ETag')||'';
      const unavailable=Object.values(latest).some(b=>b.status==='unavailable');
      liveLabel=unavailable?'Live · Some bindings unavailable':'Live';status.textContent=liveLabel;
    }catch{
-     latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();send();etag='';status.textContent='Connection interrupted · Retrying';
+     latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();clearScripts();send();etag='';status.textContent='Connection interrupted · Retrying';
    }finally{active=false;schedule();}
  }
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){clearTimeout(timer);refresh()}});
- window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();frame.srcdoc=''});
- window.addEventListener('pageshow',()=>{if(stopped){stopped=false;version=-1;etag='';refresh()}});
+ window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);latest={};choices={};assets=Object.create(null);thumbnailRefs={};thumbnailAssets.clear();clearScripts();frame.srcdoc=''});
+ window.addEventListener('pageshow',()=>{if(stopped){stopped=false;version=-1;scriptPolicy='';etag='';refresh()}});
  refresh();
 })();
 """
 
-def state(scope, artifact_id, known_version):
+def state(scope, artifact_id, known_version, forbidden_origins=()):
     with r.transaction() as c:
         a=r.resource(c,scope,artifact_id)
         if a["kind"]!="artifact": raise ValueError("Artifact not available")
@@ -147,12 +173,30 @@ def state(scope, artifact_id, known_version):
         rev=r.read_version(c,a,"owner",None)["revision"]
         source=rev["value"] if rev else ""
         payload["thumbnails"]=thumbnails.manifest(source,payload["bindings"])
+        parser=renderer.Template()
+        parser.feed(source);parser.close()
+        payload["script_widgets"]={}
+        script_urls=set()
+        asset_origins=set()
+        for alias,record in scripts.active(c,a).items():
+            if alias in parser.script_aliases:
+                try:script_document.assert_external(record,forbidden_origins)
+                except ValueError:continue
+                data=scripts.project_data(record,payload["bindings"])
+                access_key=hashlib.sha256(json.dumps(record["active_data_fields"],sort_keys=True).encode()).hexdigest()
+                payload["script_widgets"][alias]={"revision":record["revision"],"access_key":access_key,"data":data}
+                script_urls.update(x["url"] for x in record["libraries"])
+                asset_origins.update(record["asset_origins"])
+        policy=[sorted(script_urls),sorted(asset_origins),sorted(payload["script_widgets"])]
+        payload["script_policy"]=hashlib.sha256(json.dumps(policy).encode()).hexdigest()
         etag='"'+hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()+'"'
-        if a["version"]!=known_version:
-            payload["document"]=renderer.document(source)
+        # If owner registration policy changes the outer sandbox document
+        # must refresh even when the artifact's authored revision is unchanged.
+        if a["version"]!=known_version or parser.script_aliases:
+            payload["document"]=renderer.document(source,policy[0],policy[1])
         return payload,etag
 
-def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), action_hubs=()):
+def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), action_hubs=(), script_items=()):
     e=lambda x:html.escape(str(x),quote=True)
     rid=e(a["id"])
     controls=[]
@@ -173,12 +217,39 @@ def viewer_markup(a, items, sources=(), action_items=(), action_sources=(), acti
       <div class='profile-actions'><button type='submit' class='secondary'>Choose fields</button></div></form>""" if sources else ""
     from ..web.resources import delete_control
     action_panel=action_markup(a,action_items,action_sources,action_hubs)
+    script_panel=script_markup(a,script_items)
     return f"""<section class='view' id='artifacts'><div id='artifact-presentation'><div class='artifact-toolbar'><div><a class='artifact-back' href='/dashboard/artifacts'>← Artifacts</a><h1>{e(a['title'])}</h1></div>
     <div class='artifact-indicators'><small id='artifact-revision'>Loading revision</small><span class='credential-state'><i class='valid'></i><span id='artifact-status' role='status'>Connecting…</span></span>
     <button class='secondary' type='button' id='artifact-fullscreen' aria-pressed='false'>
     <svg class='action-icon' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3'/></svg><span id='artifact-fullscreen-label'>Fullscreen</span></button></div></div>
     <div class='artifact-surface'><iframe id='artifact-frame' title='Dashboard: {e(a['title'])}' sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' referrerpolicy='no-referrer' data-state-url='/dashboard/artifact/{rid}/state'></iframe></div></div>
-    <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}{picker}</details>{action_panel}{delete_control(a)}</section><script>{VIEWER_JS}</script>"""
+    <details class='panel artifact-bindings'><summary>Data bindings ({len(items)})</summary><p class='muted'>Approved fields are shared with all artifact viewers. Revoke a binding to stop sharing.</p>{''.join(controls) or '<p>No data bindings yet.</p>'}{picker}</details>{action_panel}{script_panel}{delete_control(a)}</section><script>{VIEWER_JS}</script>"""
+
+def script_markup(a,items):
+    e=lambda x:html.escape(str(x),quote=True)
+    rid=e(a["id"])
+    rows=[]
+    for entry in items:
+        alias=e(entry["alias"])
+        status=e(entry["status"])
+        revision=entry["revision"]
+        manifest={k:entry[k] for k in ("alias","libraries","script","data_fields","asset_origins") if k in entry}
+        details=e(json.dumps(manifest,ensure_ascii=False,indent=2))
+        rows.append(f"""<details class='resource-schema'><summary>{alias} · {status} · revision {revision}</summary>
+            <form method='post' action='/dashboard/artifact-script' class='profile-form'>
+            <input type='hidden' name='artifact_id' value='{rid}'><input type='hidden' name='expected_revision' value='{revision}'>
+            <textarea name='manifest' rows='10' maxlength='90000' aria-label='Script manifest'>{details}</textarea>
+            <div class='profile-actions'><button name='operation' value='set'>Save approved revision</button>
+            <button class='danger-outline' name='operation' value='revoke'>Revoke</button></div></form></details>""")
+    template=e(json.dumps({"alias":"my_widget","libraries":[],"script":"document.getElementById('app').textContent = 'Hello';","data_fields":{},"asset_origins":[]},indent=2))
+    return f"""<details class='panel artifact-bindings'><summary>Script widgets ({len(items)})</summary>
+      <p>These scripts execute in a separate opaque browser sandbox. Review the full script, pinned public libraries, selected fields and network origins before approving: an approved script can intentionally send its selected data to approved external hosts. Never approve an origin or script you do not trust.</p>
+      {''.join(rows) or '<p>No scripts registered.</p>'}
+      <details class='resource-schema'><summary>Register script widget</summary><form method='post' action='/dashboard/artifact-script' class='profile-form'>
+      <input type='hidden' name='artifact_id' value='{rid}'><input type='hidden' name='expected_revision' value='0'>
+      <textarea name='manifest' rows='10' maxlength='90000' aria-label='Script manifest'>{template}</textarea>
+      <div class='profile-actions'><button name='operation' value='set'>Register and approve script</button></div></form></details>
+      <small>Render a registered widget with <code>&lt;div data-tayori-script-widget="my_widget"&gt;&lt;/div&gt;</code>.</small></details>"""
 
 def action_markup(a,items,sources,hubs):
     e=lambda x:html.escape(str(x),quote=True)
@@ -252,7 +323,7 @@ def install(app,current,origin,page):
                 action_sources=[dict(ch) for ch in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='channel' ORDER BY title,id",(user["id"],)) if r.LEVEL[r.effective(c,ch,a["owner"])]>=1]
                 action_hubs=[dict(h) for h in c.execute("SELECT * FROM shared_resources WHERE workspace=? AND kind='hub' ORDER BY title,id",(user["id"],))]
         except ValueError as exc: raise HTTPException(404,"Artifact not available") from exc
-        return page(viewer_markup(a,items,sources,action_items,action_sources,action_hubs),dashboard=True,headers=HEADERS)
+        return page(viewer_markup(a,items,sources,action_items,action_sources,action_hubs,scripts.admin_list(user["id"],artifact_id)),dashboard=True,headers=HEADERS)
 
     @app.get("/dashboard/artifact/{artifact_id}/bind",response_class=HTMLResponse)
     def pick_fields(request:Request,artifact_id:str,channel_id:str):
@@ -289,12 +360,62 @@ def install(app,current,origin,page):
     def get_state(request:Request,artifact_id:str,known_version:int=-1):
         user=current(request)
         if not user: raise HTTPException(401)
-        try: payload,etag=state(user["id"],artifact_id,known_version)
+        try: payload,etag=state(user["id"],artifact_id,known_version,[str(request.base_url),os.getenv("PUBLIC_URL","")])
         except ValueError as exc: raise HTTPException(404,"Artifact not available") from exc
         headers=HEADERS|{"ETag":etag}
         if known_version==payload["version"] and request.headers.get("if-none-match")==etag:
             return Response(status_code=304,headers=headers)
         return JSONResponse(payload,headers=headers)
+
+    @app.get("/dashboard/artifact/{artifact_id}/script-widget/{alias}/{revision}")
+    def get_script_widget(request:Request,artifact_id:str,alias:str,revision:int):
+        # Authenticated top dashboard fetches inert bytes. The child never
+        # needs a cookie/session/token, and direct navigation cannot execute it.
+        user=current(request)
+        if not user: raise HTTPException(401)
+        try:
+            with r.transaction() as c:
+                a=r.resource(c,user["id"],artifact_id)
+                if a["kind"]!="artifact": raise ValueError("Artifact not available")
+                record=scripts.resolve(c,a,alias)
+                rev=r.read_version(c,a,"owner",None)["revision"]
+                parser=renderer.Template();parser.feed(rev["value"] if rev else "");parser.close()
+                if not record or revision!=record["revision"] or alias not in parser.script_aliases:
+                    raise ValueError("Script registration unavailable")
+            content=script_document.document(record,[str(request.base_url),os.getenv("PUBLIC_URL","")])
+        except ValueError:
+            raise HTTPException(404,"Script registration unavailable") from None
+        return Response(content,media_type="application/octet-stream",headers=HEADERS|{
+            "Content-Disposition":"attachment; filename=widget.html",
+            "Content-Security-Policy":"default-src 'none'; sandbox; frame-ancestors 'none'"})
+
+    @app.post("/dashboard/artifact-script")
+    async def manage_script_widget(request:Request):
+        origin(request)
+        user=current(request)
+        if not user: raise HTTPException(401)
+        raw=bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw)>300000:raise HTTPException(400,"Script manifest exceeds limit")
+        form=parse_qs(raw.decode())
+        def field(name,default=""):return form.get(name,[default])[0]
+        rid=field("artifact_id")
+        try:
+            manifest=json.loads(field("manifest"))
+            revision=int(field("expected_revision"))
+            if not isinstance(manifest,dict):raise ValueError("Expected manifest object")
+            if field("operation")=="revoke":
+                scripts.admin_revoke(user["id"],rid,manifest["alias"],revision)
+            elif field("operation")=="set":
+                if set(manifest)!={"alias","libraries","script","data_fields","asset_origins"}:raise ValueError("Invalid script manifest fields")
+                normalized=scripts.normalize(manifest["alias"],manifest["libraries"],manifest["script"],manifest["data_fields"],manifest["asset_origins"])
+                script_document.assert_external(normalized,[str(request.base_url),os.getenv("PUBLIC_URL","")])
+                scripts.admin_set(user["id"],rid,manifest["alias"],manifest["libraries"],manifest["script"],manifest["data_fields"],manifest["asset_origins"],revision)
+            else:raise ValueError("Invalid operation")
+        except (ValueError,KeyError,TypeError,UnicodeError,RecursionError) as exc:
+            return page("<section data-resource-activity='artifacts'><a class='resource-back' href='/dashboard/artifacts'>← Artifacts</a><div class='panel'><h1>Script not saved</h1><p role='alert'>"+html.escape(str(exc))+"</p></div></section>",dashboard=True,status_code=400,headers=HEADERS)
+        return RedirectResponse("/dashboard/artifact/"+rid,303)
 
     @app.get("/dashboard/artifact/{artifact_id}/image/{attachment_id}")
     def get_image(request:Request,artifact_id:str,attachment_id:str):

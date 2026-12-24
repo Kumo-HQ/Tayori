@@ -39,6 +39,8 @@ jobs:
           docker compose exec -T bridge python - < tests/test_mailbox.py
           docker compose exec -T bridge python - < tests/test_resources.py
           docker compose exec -T bridge python - < tests/test_artifacts.py
+          docker compose exec -T bridge python - < tests/test_artifact_script_registry.py
+          docker compose exec -T bridge python - < tests/test_artifact_script_document.py
           docker compose exec -T bridge python - < tests/test_actions.py
           docker compose restart bridge
           for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && break; sleep 2; done
@@ -55,5 +57,6 @@ jobs:
           fi
           test -x "$CHROMIUM_EXECUTABLE"
           python -m unittest discover -s tests -p test_artifact_browser.py -v
+          python -m unittest discover -s tests -p test_artifact_script_browser.py -v
       - if: always()
         run: docker compose down -v

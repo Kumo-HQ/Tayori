@@ -15,6 +15,10 @@ MAX_BINDINGS = 8
 MAX_FIELDS = 8
 MAX_ROWS = 20
 MAX_STRING_BYTES = 512
+MAX_JSON_BYTES = 64 * 1024
+MAX_JSON_NODES = 4096
+MAX_JSON_DEPTH = 16
+MAX_ARTIFACT_JSON_BYTES = 256 * 1024
 
 def valid_name(name):
     return bool(NAME.fullmatch(name)) and name not in ("item","__proto__","constructor","prototype")
@@ -48,7 +52,7 @@ def describe(c,a,ch,b,full=False):
                  "artifact_owner":a["owner"],"channel_owner":ch["owner"],"fields":fields} if full else {})
 
 def bind_artifact_channel(artifact_id: str, alias: str, channel_id: str, fields: dict[str,str], expected_revision: int=0, record_limit: int=10) -> dict:
-    """Artifact owner: create/change a binding for all current/future artifact viewers. Explicit output names map to scalar dot paths, e.g. {"cpu":"system.cpu"}. Requires channel read access. For schema-enforced channels use get_channel_schema and select declared scalar bindable_fields. Other channel owners must approve the exact proposal. Use expected_revision=0 for new aliases; changes require existing revision."""
+    """Artifact owner: create/change a binding for all current/future artifact viewers. Explicit output names map to declared scalar dot paths or fields explicitly annotated x-tayori-bind: json, e.g. {"cpu":"system.cpu"}. Requires channel read access. For schema-enforced channels use get_channel_schema and select declared scalar/opt-in structured bindable_fields. Other channel owners must approve the exact proposal. Use expected_revision=0 for new aliases; changes require existing revision."""
     validate(alias,fields,record_limit)
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
@@ -160,17 +164,61 @@ def invalidate(c, rid, target=None):
     from .actions import invalidate as invalidate_actions
     invalidate_actions(c,rid,target)
     if target is None:
+        from .scripts import invalidate as invalidate_scripts
+        invalidate_scripts(c,rid)
         c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND (artifact_id=? OR channel_id=?)",(rid,rid))
     else:
         c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND channel_id=? AND artifact_owner=?",(rid,target))
 
-def project(value, fields):
-    value=clean(value)
+def bounded_json(value,budget):
+    """A marked JSON field is disclosed whole or null, never truncated.
+
+    Do not let large/overdeep values, encoded binaries or prototype-polluting
+    keys enter browser-facing structured data. Bound aggregate JSON per artifact.
+    """
+    if not isinstance(value,(dict,list)):
+        return None
+    stack=[(value,0)]
+    nodes=0
+    while stack:
+        node,depth=stack.pop()
+        nodes+=1
+        if depth>MAX_JSON_DEPTH or nodes>MAX_JSON_NODES:
+            return None
+        if isinstance(node,dict):
+            if any(k in ("__proto__","constructor","prototype") for k in node):
+                return None
+            if len(node)>MAX_JSON_NODES:
+                return None
+            stack.extend((v,depth+1) for v in node.values())
+        elif isinstance(node,list):
+            if len(node)>MAX_JSON_NODES:
+                return None
+            stack.extend((v,depth+1) for v in node)
+    try:
+        if clean(value)!=value:
+            return None
+        encoded=json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode("utf-8")
+        if len(encoded)>MAX_JSON_BYTES or len(encoded)>budget[0]:
+            return None
+        budget[0]-=len(encoded)
+        return value
+    except (ValueError,TypeError,UnicodeError,OverflowError,RecursionError):
+        return None
+
+
+def project(value, fields, contract=None, budget=None):
+    contract=contract or {}
+    budget=budget if budget is not None else [MAX_ARTIFACT_JSON_BYTES]
     result={}
     for name,path in fields.items():
-        current=value
+        original=value
         for part in path.split("."):
-            current=current.get(part) if isinstance(current,dict) else None
+            original=original.get(part) if isinstance(original,dict) else None
+        if contract.get(path)==["json"]:
+            result[name]=bounded_json(original,budget)
+            continue
+        current=clean(original) if original is None or type(original) in (str,int,float,bool) else None
         if isinstance(current,str) and len(current.encode("utf-8"))>MAX_STRING_BYTES:
             current=current.encode("utf-8")[:MAX_STRING_BYTES].decode("utf-8","ignore")+"…"
         result[name]=current if current is None or type(current) in (str,int,float,bool) else None
@@ -178,19 +226,21 @@ def project(value, fields):
 
 def data(c,a):
     result={}
+    budget=[MAX_ARTIFACT_JSON_BYTES]
     for b in c.execute("SELECT * FROM artifact_bindings WHERE artifact_id=? ORDER BY alias",(a["id"],)):
         ch=r.resource(c,a["workspace"],b["channel_id"])
         if not available(c,a,ch,b):
             result[b["alias"]]={"status":"unavailable","data":None}
             continue
         fields=json.loads(b["fields"])
+        bindable=contracts.current(c,ch["id"])["bindable_fields"]
         if ch["mode"]=="collection":
-            values=[project(json.loads(row["value"]),fields) for row in c.execute(
+            values=[project(json.loads(row["value"]),fields,bindable,budget) for row in c.execute(
                 "SELECT value FROM shared_records WHERE resource_id=? ORDER BY version DESC LIMIT ?",(ch["id"],b["record_limit"]))]
             value={"items":values}
         else:
             row=c.execute("SELECT value FROM shared_versions WHERE resource_id=? AND version=?",(ch["id"],ch["version"])).fetchone()
-            value=project(json.loads(row["value"]),fields) if row else None
+            value=project(json.loads(row["value"]),fields,bindable,budget) if row else None
         result[b["alias"]]={"status":"ready" if ch["version"] else "empty","version":ch["version"],"data":value}
     return result
 

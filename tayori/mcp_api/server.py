@@ -12,7 +12,7 @@ from ..correspondence.service import (
 )
 
 from ..resources import service as resources
-from ..artifacts import bindings, images, actions
+from ..artifacts import bindings, images, actions, scripts
 
 mcp = FastMCP("Tayori", stateless_http=True, json_response=True, instructions=INSTRUCTIONS)
 
@@ -55,6 +55,9 @@ for tool in (get_attachment_download_urls, images.link_artifact_image, images.li
     mcp.tool()(tool)
 
 for tool in (actions.bind_artifact_action, actions.list_artifact_actions, actions.approve_artifact_action, actions.revoke_artifact_action):
+    mcp.tool()(tool)
+
+for tool in (scripts.set_artifact_script, scripts.list_artifact_scripts, scripts.revoke_artifact_script):
     mcp.tool()(tool)
 
 # FastMCP 1.12.4 does not expose descriptor metadata in its decorator.
