@@ -14,7 +14,7 @@ class References(HTMLParser):
                 continue
             if name == "data-tayori-action":
                 self.action_aliases.add(value.strip())
-            elif name in ("data-tayori-text", "data-tayori-value", "data-tayori-repeat", "data-tayori-image-field", "data-tayori-thumbnail-field", "data-tayori-href-field"):
+            elif name in ("data-tayori-text", "data-tayori-value", "data-tayori-repeat", "data-tayori-image-field", "data-tayori-thumbnail-field", "data-tayori-href-field", "data-tayori-recipe-field"):
                 alias, sep, _ = value.strip().partition(".")
                 if sep and alias != "item":
                     self.data_aliases.add(alias)

@@ -262,3 +262,35 @@ The authenticated browser requests visible previews by opaque reference, and the
 ### Clickable artifact links
 
 Use `<a href="https://example.com/source">View source</a>` for static HTTPS links. For a Data Hub snapshot use `<a data-tayori-href-field="alias.permalink">View source</a>`, or `item.permalink` inside a collection template. Only approved projected scalar URLs are resolved; missing, revoked or invalid values have no clickable destination. Every link opens a separate browser tab with no opener or referrer. The original iframe stays opaque and cannot navigate the parent, make direct resource requests, or execute author-supplied JavaScript. Non-HTTPS URLs, credentials, download and ping attributes and author-selected targets are not supported.
+
+### Native Recipe Visualizer dashboards
+
+Artifacts can render the pinned `@kumo-hq/recipe-visualizer` library directly
+inside Tayori's existing isolated, nonce-controlled frame. It supplies Table,
+Graph and Gantt, serving display controls, hover highlighting and click-to-pin
+details. Never add a script, iframe, or arbitrary web component.
+
+For a Data Hub snapshot, declare a recipe field explicitly in its schema:
+
+```json
+{"type":"object","properties":{"recipe":{"type":"object","x-tayori-widget":"recipe-visualizer"}},"required":["recipe"]}
+```
+
+Publish the standard Recipe Visualizer JSON as `{"recipe": {...}}`, bind the
+explicit `recipe` field with alias `daily`, and render:
+
+```html
+<div data-tayori-recipe-field="daily.recipe"></div>
+```
+
+This structured projection is opt-in; unrelated object fields are never
+projected. The ordinary channel and artifact-owner consent still applies. For
+a deliberate static snapshot, a `data-tayori-recipe` attribute may contain the
+HTML-escaped JSON instead. The field form is authoritative and never falls
+back when its binding is revoked. The recipe limit is 64 KiB, 100 ingredients,
+100 actions, 1000 edges and four widgets per artifact. The widget validates
+with the pinned library before rendering. The vendored server authoring schema is copied from the 0.1.32 npm package; update it with the pin. Catalog, emoji, or no artwork are
+supported; arbitrary image URLs are not. For unpublished catalog artwork, an
+optional `data-tayori-recipe-pr="10"` previews public Cooking Catalog PRs
+(up to five across an artifact). Only fixed public Cooking Catalog paths and
+the repository's public PR API are reachable by this trusted runtime.

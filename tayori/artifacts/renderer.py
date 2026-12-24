@@ -1,14 +1,22 @@
 """Declarative dashboard renderer. Only Tayori's runtime executes in an opaque iframe."""
 import html
+import json
 import re
 import secrets
+from functools import lru_cache
+from pathlib import Path
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
+from .recipe_input import recipe_value, MAX_RECIPE_BYTES
 
 ALLOWED = frozenset("main section article aside header footer nav div span a p h1 h2 h3 h4 h5 h6 strong b em i u s small mark sub sup blockquote pre code ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td figure figcaption details summary hr br img progress meter template".split())
 VOID = frozenset(("hr","br","img","col"))
 DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea title noembed noframes plaintext select button form audio video canvas".split())
 ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image data-tayori-image-field data-tayori-thumbnail data-tayori-thumbnail-field data-tayori-action".split())
+RECIPE_FIELD = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){1,7}\Z")
+RECIPE_PR = re.compile(r"[1-9][0-9]{0,7}(?:,[1-9][0-9]{0,7}){0,4}\Z")
+CATALOG_CSP = "https://cdn.jsdelivr.net/gh/Kumo-HQ/cooking-catalog@main/ https://raw.githubusercontent.com/Kumo-HQ/cooking-catalog/"
+CATALOG_API_CSP = "https://api.github.com/repos/Kumo-HQ/cooking-catalog/pulls/"
 IMAGE_ID = re.compile(r"[0-9a-f-]{36}\Z")
 
 def safe_css(css):
@@ -51,6 +59,7 @@ class Template(HTMLParser):
         self.in_style=False
         self.styles=[]
         self.css=[]
+        self.has_recipe=False
 
     def handle_starttag(self,tag,attrs):
         if self.discard:
@@ -68,6 +77,30 @@ class Template(HTMLParser):
         safe={}
         for k,v in attrs:
             if k in ATTR and v is not None and (k!="style" or safe_css(v)): safe[k]=v
+        if tag=="div":
+            raw=dict(attrs)
+            # A recipe is inert JSON data, never HTML or a script body.
+            field=raw.get("data-tayori-recipe-field")
+            inline=raw.get("data-tayori-recipe")
+            if field is not None:
+                if RECIPE_FIELD.fullmatch(field):
+                    safe["data-tayori-recipe-field"]=field
+            elif isinstance(inline,str):
+                safe["data-tayori-recipe"]=""
+                if len(inline.encode("utf-8")) <= MAX_RECIPE_BYTES:
+                    try:
+                        if recipe_value(json.loads(inline)) is not None:
+                            safe["data-tayori-recipe"]=inline
+                    except (ValueError, RecursionError):
+                        pass
+            if "data-tayori-recipe" in safe or "data-tayori-recipe-field" in safe:
+                self.has_recipe=True
+                # Do not allow unrelated live bindings to overwrite widget children.
+                for key in ("data-tayori-text","data-tayori-repeat","data-tayori-action"):
+                    safe.pop(key,None)
+                pr=raw.get("data-tayori-recipe-pr")
+                if pr and RECIPE_PR.fullmatch(pr):
+                    safe["data-tayori-recipe-pr"]=pr
         if tag=="a":
             raw=dict(attrs)
             if raw.get("data-tayori-href-field"):
@@ -289,9 +322,22 @@ RUNTIME = r"""
     showThumbnails();
     renderActions(event.data.actions || {},event.data.artifactRevision);
     document.documentElement.dataset.theme=event.data.theme==='dark'?'dark':'light';
+    if(typeof window.tayoriRecipeSync==='function')void window.tayoriRecipeSync(values);
   });
 })();
 """
+
+@lru_cache(maxsize=1)
+def recipe_bundle():
+    # Built by the trusted UI build from the pinned npm package. Never accept
+    # script source or a path from an artifact. Development tests may build
+    # ui/dist directly; production images use the existing ui-assets copy.
+    root=Path(__file__).resolve().parents[2]
+    for path in (root/"ui-assets"/"artifact-recipe.js",root/"ui"/"dist"/"artifact-recipe.js"):
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    return ""
+
 
 def document(source):
     parser=Template()
@@ -299,9 +345,18 @@ def document(source):
     parser.close()
     body,css=parser.result()
     nonce=secrets.token_urlsafe(24)
-    csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src blob:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    bundle=recipe_bundle() if parser.has_recipe else ""
+    catalog_img=" "+CATALOG_CSP if bundle else ""
+    catalog_connect=CATALOG_CSP+" "+CATALOG_API_CSP if bundle else "'none'"
+    csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src blob:{catalog_img}; font-src 'none'; connect-src {catalog_connect}; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    # Encode literal closing script tags in the trusted bundle itself. Artifact
+    # input remains escaped in an HTML attribute; it never enters executable JS.
+    runtime_bundle=re.sub(r"</script",lambda m:"<\\/"+m.group()[2:],bundle,flags=re.I)
+    widget_script=('<script nonce="'+nonce+'">'+runtime_bundle+'</script>') if bundle else ""
+    if parser.has_recipe and not bundle:
+        body+="<p>Recipe Visualizer is unavailable. Build the Tayori frontend assets.</p>"
     # This document is only assigned to an iframe with sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox", never served as same-origin HTML.
-    return ("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    return ("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='referrer' content='no-referrer'>"
             "<meta http-equiv='Content-Security-Policy' content=\""+html.escape(csp,quote=True)+"\">"
             "<style>:root{color-scheme:light dark;--ink:#263b50;--surface:#f5f8fb;--accent:#315f91}"
             ":root[data-theme=dark]{color-scheme:dark;--ink:#dce7f5;--surface:#182635;--accent:#a6c8ef}"
@@ -309,4 +364,4 @@ def document(source):
             "*,*::before,*::after{box-sizing:border-box}a[href]{color:var(--accent);text-decoration:underline}a[href]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}img{max-width:100%;height:auto}img[data-thumbnail-key]{min-height:1px;min-width:1px}table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left}progress,meter{max-width:100%;accent-color:var(--accent)}"
             ".tayori-question{margin:12px 0;padding:16px;border:1px solid var(--accent);border-radius:12px}.tayori-question p{margin:0 0 12px}.tayori-choices{display:flex;flex-wrap:wrap;gap:8px}.tayori-choices button{font:inherit;color:var(--surface);background:var(--accent);border:1px solid var(--accent);border-radius:8px;min-height:44px;padding:8px 18px;cursor:pointer}.tayori-choices button:disabled{opacity:.65;cursor:default}.tayori-choices button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}.tayori-question small{display:block;margin-top:8px}"
             +css+"</style></head><body>"+(body or "<p>No artifact source yet. Ask an authorized agent to create a dashboard.</p>")
-            +"<script nonce=\""+nonce+"\">"+RUNTIME+"</script></body></html>")
+            +widget_script+"<script nonce=\""+nonce+"\">"+RUNTIME+"</script></body></html>")

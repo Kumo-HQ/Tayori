@@ -8,6 +8,7 @@ import json
 import re
 from typing import Literal
 from ..resources import service as r, contracts
+from .recipe_input import RECIPE_TYPE, recipe_value
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 PATH = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}\Z")
@@ -48,7 +49,7 @@ def describe(c,a,ch,b,full=False):
                  "artifact_owner":a["owner"],"channel_owner":ch["owner"],"fields":fields} if full else {})
 
 def bind_artifact_channel(artifact_id: str, alias: str, channel_id: str, fields: dict[str,str], expected_revision: int=0, record_limit: int=10) -> dict:
-    """Artifact owner: create/change a binding for all current/future artifact viewers. Explicit output names map to scalar dot paths, e.g. {"cpu":"system.cpu"}. Requires channel read access. For schema-enforced channels use get_channel_schema and select declared scalar bindable_fields. Other channel owners must approve the exact proposal. Use expected_revision=0 for new aliases; changes require existing revision."""
+    """Artifact owner: create/change a binding for all current/future artifact viewers. Explicit output names map to scalar or schema-annotated recipe dot paths, e.g. {"cpu":"system.cpu"}. Requires channel read access. For schema-enforced channels use get_channel_schema and select declared scalar bindable_fields. Other channel owners must approve the exact proposal. Use expected_revision=0 for new aliases; changes require existing revision."""
     validate(alias,fields,record_limit)
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
@@ -164,13 +165,20 @@ def invalidate(c, rid, target=None):
     else:
         c.execute("UPDATE artifact_bindings SET status='revoked',revision=revision+1 WHERE status!='revoked' AND channel_id=? AND artifact_owner=?",(rid,target))
 
-def project(value, fields):
+def project(value, fields, bindable_fields=None):
+    raw_value=value
     value=clean(value)
     result={}
     for name,path in fields.items():
         current=value
         for part in path.split("."):
             current=current.get(part) if isinstance(current,dict) else None
+        if (bindable_fields or {}).get(path) == [RECIPE_TYPE]:
+            original=raw_value
+            for part in path.split("."):
+                original=original.get(part) if isinstance(original,dict) else None
+            result[name]=recipe_value(original) if original==current else None
+            continue
         if isinstance(current,str) and len(current.encode("utf-8"))>MAX_STRING_BYTES:
             current=current.encode("utf-8")[:MAX_STRING_BYTES].decode("utf-8","ignore")+"…"
         result[name]=current if current is None or type(current) in (str,int,float,bool) else None
@@ -184,13 +192,14 @@ def data(c,a):
             result[b["alias"]]={"status":"unavailable","data":None}
             continue
         fields=json.loads(b["fields"])
+        bindable_fields=contracts.current(c,ch["id"])["bindable_fields"]
         if ch["mode"]=="collection":
-            values=[project(json.loads(row["value"]),fields) for row in c.execute(
+            values=[project(json.loads(row["value"]),fields,bindable_fields) for row in c.execute(
                 "SELECT value FROM shared_records WHERE resource_id=? ORDER BY version DESC LIMIT ?",(ch["id"],b["record_limit"]))]
             value={"items":values}
         else:
             row=c.execute("SELECT value FROM shared_versions WHERE resource_id=? AND version=?",(ch["id"],ch["version"])).fetchone()
-            value=project(json.loads(row["value"]),fields) if row else None
+            value=project(json.loads(row["value"]),fields,bindable_fields) if row else None
         result[b["alias"]]={"status":"ready" if ch["version"] else "empty","version":ch["version"],"data":value}
     return result
 

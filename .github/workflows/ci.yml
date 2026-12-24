@@ -39,6 +39,7 @@ jobs:
           docker compose exec -T bridge python - < tests/test_mailbox.py
           docker compose exec -T bridge python - < tests/test_resources.py
           docker compose exec -T bridge python - < tests/test_artifacts.py
+          docker compose exec -T bridge python - < tests/test_recipe_widget.py
           docker compose exec -T bridge python - < tests/test_actions.py
           docker compose restart bridge
           for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && break; sleep 2; done
@@ -54,6 +55,9 @@ jobs:
             export CHROMIUM_EXECUTABLE="$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           fi
           test -x "$CHROMIUM_EXECUTABLE"
+          mkdir -p ui/dist
+          docker compose cp bridge:/app/ui-assets/artifact-recipe.js ui/dist/artifact-recipe.js
           python -m unittest discover -s tests -p test_artifact_browser.py -v
+          python -m unittest discover -s tests -p test_recipe_widget_browser.py -v
       - if: always()
         run: docker compose down -v

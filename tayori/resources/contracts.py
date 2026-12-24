@@ -7,6 +7,7 @@ import json
 import re
 from jsonschema import Draft202012Validator, exceptions
 from ..core.inline_binary import reject
+from ..artifacts.recipe_input import RECIPE_TYPE, RECIPE_KEYWORD
 
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
 MAX_BYTES = 16 * 1024
@@ -17,7 +18,7 @@ SCALARS = TYPES - {"object", "array"}
 KEYWORDS = {"$schema", "type", "title", "description", "properties", "required",
             "additionalProperties", "items", "enum", "const", "minimum", "maximum",
             "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength",
-            "minItems", "maxItems", "minProperties", "maxProperties"}
+            "minItems", "maxItems", "minProperties", "maxProperties", RECIPE_KEYWORD}
 PATH_PART = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 def serialize(schema):
@@ -42,6 +43,8 @@ def serialize(schema):
             types = [typ] if isinstance(typ, str) else typ
             if not isinstance(types,list) or not types or any(not isinstance(t,str) or t not in TYPES for t in types):
                 raise ValueError("Each schema node must have an explicit JSON type")
+            if RECIPE_KEYWORD in node and (node[RECIPE_KEYWORD] != RECIPE_TYPE or types != ["object"] or not depth):
+                raise ValueError("Recipe widget annotation requires a named object field")
             if "properties" in node:
                 if "object" not in types or not isinstance(node["properties"],dict):
                     raise ValueError("Properties require an object type")
@@ -76,11 +79,16 @@ def parse(text):
     return value
 
 def fields(schema):
-    """Explicit scalar object paths supported by the artifact renderer."""
+    """Explicit scalar or recipe-annotated object paths supported by the artifact renderer."""
     result={}
     def walk(node, parts):
         typ=node["type"]
         types={typ} if isinstance(typ,str) else set(typ)
+        if parts and node.get(RECIPE_KEYWORD) == RECIPE_TYPE:
+            path=".".join(parts)
+            if len(path)<=200:
+                result[path]=[RECIPE_TYPE]
+            return
         if parts and types <= SCALARS:
             path=".".join(parts)
             if len(path)<=200:
