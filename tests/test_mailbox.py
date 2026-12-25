@@ -382,7 +382,10 @@ class NativeAttachment(unittest.TestCase):
 
             questions=success("create_channel",{"title":"Action questions"},token+"-reader")
             success("publish_channel",{"channel_id":questions["id"],"value":{"question_id":"q1","question":"Proceed?","options":["Yes","No"]},"expected_version":0},token+"-reader")
-            action=success("bind_artifact_action",{"artifact_id":artifact["id"],"alias":"poll","input_channel_id":questions["id"]},token+"-reader")
+            success("grant_access",{"resource_id":questions["id"],"participant":"native-stranger","role":"editor"},token+"-reader")
+            action=success("bind_artifact_action",{"artifact_id":artifact["id"],"alias":"poll","input_channel_id":questions["id"]},token+"-stranger")
+            self.assertEqual(success("list_artifact_actions",{"artifact_id":artifact["id"]},token+"-stranger")["output_channel_id"],action["output_channel_id"])
+            self.assertEqual(success("get_channel",{"channel_id":action["output_channel_id"]},token+"-stranger")["role"],"editor")
             self.assertEqual(action["status"],"approved")
             self.assertEqual(success("list_artifact_actions",{"artifact_id":artifact["id"]},token+"-reader")["output_channel_id"],action["output_channel_id"])
             self.assertTrue(call("revoke_artifact_action",{"artifact_id":artifact["id"],"alias":"poll","expected_revision":1},token+"-stranger")["isError"])

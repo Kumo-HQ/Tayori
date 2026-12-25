@@ -69,7 +69,7 @@ def encode(value):
         raise ValueError("Invalid JSON payload") from exc
     return raw
 
-def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=None,schema=None):
+def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=None,schema=None,response_artifact_id=None):
     title = title.strip()
     if not title or len(title)>120: raise ValueError("Title must contain 1–120 characters")
     reject(title)
@@ -83,7 +83,13 @@ def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=Non
                 require(c,scope,hub_id,actor,3,"hub")
     elif mode is not None or hub_id or schema is not None:
         raise ValueError("Only channels have a mode or parent hub")
-    if admin:
+    if response_artifact_id and not admin:
+        # Only the action service may request narrowly delegated creation of new
+        # response resources. Never modify existing resource grants or ownership.
+        artifact=require(c,scope,response_artifact_id,actor,3,"artifact")
+        if owner!=artifact["owner"] or not owner_exists(c,scope,owner) or not (kind=="hub" or (kind=="channel" and mode=="collection" and schema is not None)):
+            raise ValueError("Invalid delegated response resource")
+    elif admin:
         if owner != USER_OWNER and not registered(c,scope,owner): raise ValueError("Participant unavailable")
     else:
         owner=actor
@@ -94,7 +100,10 @@ def _create(c,scope,actor,kind,title,mode=None,hub_id=None,admin=False,owner=Non
               (rid,scope,kind,owner,title,mode,hub_id))
     r=resource(c,scope,rid)
     audit(c,r,actor,"created",{"owner":owner},admin)
-    result=public(r,"owner")
+    if response_artifact_id and not admin and actor!=owner:
+        c.execute("INSERT INTO shared_grants VALUES(?,?,?,?)",(rid,actor,"editor",0))
+        audit(c,r,actor,"grant",{"target":actor,"role":"editor","response_artifact_id":response_artifact_id})
+    result=public(r,effective(c,r,actor) if not admin else "owner")
     if kind=="channel":
         state,changed=contracts.change(c,r,schema,0)
         if changed: audit(c,r,actor,"schema_updated",{"schema_version":state["schema_version"],"enforced":True},admin)

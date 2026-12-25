@@ -53,6 +53,21 @@ def describe(c,a,i,o,b):
     return {**b,"status":status,"input_title":i["title"],"output_title":o["title"],"output_hub_id":o["hub_id"]}
 
 
+def can_edit(c,resource,actor):
+    return r.LEVEL[r.effective(c,resource,actor)]>=3
+
+
+def delegated_editor(c,a,i,o,actor):
+    # Sharing a dashboard alone does not grant authority over either channel.
+    return can_edit(c,a,actor) and can_edit(c,i,actor) and can_edit(c,o,actor)
+
+
+def can_consent(c,a,i,o,channel,actor):
+    # A common owner has already entrusted the editor with all three resources.
+    # Independently owned channels still require their own owner's consent.
+    return actor==channel["owner"] or (channel["owner"]==a["owner"] and delegated_editor(c,a,i,o,actor))
+
+
 def propose(c,scope,actor,a,i,alias,output_channel_id=None,output_hub_id=None,expected_revision=0,admin=False):
     if not valid_name(alias): raise ValueError("Invalid action alias")
     if a["kind"]!="artifact" or i["kind"]!="channel" or not a["owner"] or not i["owner"] or r.LEVEL[r.effective(c,i,a["owner"])]<1:
@@ -60,6 +75,12 @@ def propose(c,scope,actor,a,i,alias,output_channel_id=None,output_hub_id=None,ex
     old=c.execute("SELECT * FROM artifact_actions WHERE artifact_id=? AND alias=?",(a["id"],alias)).fetchone()
     if (old["revision"] if old else 0)!=expected_revision: raise ValueError("Action binding revision conflict; list bindings first")
     if old and old["admin_managed"] and not admin: raise ValueError("Action binding controlled by the Tayori user")
+    editor=not admin and actor!=a["owner"]
+    if editor and old:
+        _,previous_input,previous_output=parties(c,scope,old)
+        if old["revoked"] or not delegated_editor(c,a,previous_input,previous_output,actor):
+            raise ValueError("Only the owner may replace this action binding")
+    if editor and not can_edit(c,i,actor): raise ValueError("Editor needs edit access to the question channel")
     if not old and c.execute("SELECT count(*) FROM artifact_actions WHERE artifact_id=?",(a["id"],)).fetchone()[0]>=MAX_ACTIONS:
         raise ValueError("Action binding limit reached")
     if output_channel_id and output_hub_id: raise ValueError("Select an existing output channel OR a hub, not both")
@@ -71,16 +92,17 @@ def propose(c,scope,actor,a,i,alias,output_channel_id=None,output_hub_id=None,ex
             if hub["kind"]!="hub" or (not admin and r.LEVEL[r.effective(c,hub,actor)]<3):
                 raise ValueError("Output hub not editable")
         else:
-            hub=r._create(c,scope,actor,"hub",f"{a['title'][:90]} · Responses",admin=admin,owner=a["owner"])
-        o=r.resource(c,scope,r._create(c,scope,actor,"channel",f"{alias} responses","collection",hub["id"],admin=admin,owner=a["owner"],schema=RESPONSE_SCHEMA)["id"])
+            hub=r._create(c,scope,actor,"hub",f"{a['title'][:90]} · Responses",admin=admin,owner=a["owner"],response_artifact_id=a["id"] if editor else None)
+        o=r.resource(c,scope,r._create(c,scope,actor,"channel",f"{alias} responses","collection",hub["id"],admin=admin,owner=a["owner"],schema=RESPONSE_SCHEMA,response_artifact_id=a["id"] if editor else None)["id"])
     if not valid_parties(c,a,i,o): raise ValueError("Use a distinct collection output channel readable by the artifact owner")
+    if editor and not can_edit(c,o,actor): raise ValueError("Editor needs edit access to the response channel")
     c.execute("""INSERT INTO artifact_actions VALUES(?,?,?,?,?,?,?,?,?,?,0,?)
         ON CONFLICT(artifact_id,alias) DO UPDATE SET input_channel_id=excluded.input_channel_id,
         output_channel_id=excluded.output_channel_id,revision=excluded.revision,artifact_owner=excluded.artifact_owner,
         input_owner=excluded.input_owner,output_owner=excluded.output_owner,input_approved=excluded.input_approved,
         output_approved=excluded.output_approved,revoked=0,admin_managed=excluded.admin_managed""",
         (a["id"],alias,i["id"],o["id"],expected_revision+1,a["owner"],i["owner"],o["owner"],
-         int(admin or actor==i["owner"]),int(admin or actor==o["owner"]),int(admin)))
+         int(admin or can_consent(c,a,i,o,i,actor)),int(admin or can_consent(c,a,i,o,o,actor)),int(admin)))
     b=entry(c,a["id"],alias)
     r.audit(c,a,actor,"action_binding_proposed",{"alias":alias,"input_channel_id":i["id"],"output_channel_id":o["id"]},admin)
     return describe(c,a,i,o,b)
@@ -89,38 +111,46 @@ def propose(c,scope,actor,a,i,alias,output_channel_id=None,output_hub_id=None,ex
 def bind_artifact_action(artifact_id: str, alias: str, input_channel_id: str,
                          output_channel_id: str | None=None, output_hub_id: str | None=None,
                          expected_revision: int=0) -> dict:
-    """Artifact owner: connect a question channel to a distinct response collection. Input snapshot or collection records use question_id, question, options (2–8 distinct strings); collection source_key must equal question_id. Omit both output IDs to create a private response hub and collection automatically; provide output_hub_id to create a collection in an editable hub, or output_channel_id to select an existing readable collection. Both channel owners must approve if different from you. Use <div data-tayori-action="ALIAS"></div> in artifact HTML. Returns output channel ID for list_channel_records. Submission only by authenticated browser user, never an agent."""
+    """Artifact owner or authorized editor/assigner: connect a question channel to a distinct response collection. Input snapshot or collection records use question_id, question, options (2–8 distinct strings); collection source_key must equal question_id. Omit both output IDs to create a private response hub and collection automatically; provide output_hub_id to create a collection in an editable hub, or output_channel_id to select an existing readable collection. Editors must also have edit access to both channels. Consent is automatic for same-owner resources the editor can edit; separately owned channels still require their owners’ consent. Revoked or user-managed bindings remain owner-controlled. Use <div data-tayori-action="ALIAS"></div> in artifact HTML. Returns output channel ID for list_channel_records. Submission only by authenticated browser user, never an agent."""
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
-        a=r.require(c,scope,artifact_id,actor,4,"artifact")
+        a=r.require(c,scope,artifact_id,actor,3,"artifact")
         i=r.require(c,scope,input_channel_id,actor,1,"channel")
         return propose(c,scope,actor,a,i,alias,output_channel_id,output_hub_id,expected_revision)
 
 
 def list_artifact_actions(artifact_id: str | None=None, channel_id: str | None=None) -> list[dict]:
-    """Artifact owner or input/output channel owner: inspect action binding consent and response destination. Provide artifact_id or channel_id."""
+    """Artifact owner, editor/assigner with access to both channels, or input/output channel owner: inspect action binding consent and response destination. Provide artifact_id or channel_id."""
     if not artifact_id and not channel_id: raise ValueError("Provide artifact_id or channel_id")
     with r.transaction() as c:
         scope,actor=r.principal(c)
-        if artifact_id: r.require(c,scope,artifact_id,actor,4,"artifact")
+        artifact=r.require(c,scope,artifact_id,actor,3,"artifact") if artifact_id else None
         if channel_id: r.require(c,scope,channel_id,actor,4,"channel")
-        return [describe(c,*parties(c,scope,b),dict(b)) for b in c.execute("""SELECT b.* FROM artifact_actions b JOIN shared_resources a ON a.id=b.artifact_id
+        result=[]
+        for b in c.execute("""SELECT b.* FROM artifact_actions b JOIN shared_resources a ON a.id=b.artifact_id
            WHERE a.workspace=? AND (? IS NULL OR b.artifact_id=?) AND (? IS NULL OR b.input_channel_id=? OR b.output_channel_id=?) ORDER BY b.alias""",
-           (scope,artifact_id,artifact_id,channel_id,channel_id,channel_id))]
+           (scope,artifact_id,artifact_id,channel_id,channel_id,channel_id)):
+            a,i,o=parties(c,scope,b)
+            if artifact and actor!=a["owner"] and not channel_id and not all(r.LEVEL[r.effective(c,ch,actor)]>=1 for ch in (i,o)):
+                continue
+            result.append(describe(c,a,i,o,dict(b)))
+        return result
 
 
 def change(c,scope,actor,artifact_id,alias,expected_revision,action,admin=False):
     b=entry(c,artifact_id,alias)
     a,i,o=parties(c,scope,b)
-    if not admin and actor not in ((i["owner"],o["owner"]) if action=="approve" else (a["owner"],i["owner"],o["owner"])):
+    input_consent=can_consent(c,a,i,o,i,actor)
+    output_consent=can_consent(c,a,i,o,o,actor)
+    if not admin and not ((input_consent or output_consent) if action=="approve" else actor in (a["owner"],i["owner"],o["owner"])):
         raise ValueError("Action binding not accessible")
     if b["revision"]!=expected_revision: raise ValueError("Action binding revision conflict")
     if action=="approve":
         if b["revoked"] or (b["admin_managed"] and not admin) or not valid_parties(c,a,i,o) or any(x["owner"]!=b[k] for x,k in zip((a,i,o),("artifact_owner","input_owner","output_owner"))):
             raise ValueError("Action binding requires a new proposal")
         c.execute("""UPDATE artifact_actions SET input_approved=?,output_approved=?,revision=revision+1,admin_managed=?
-           WHERE artifact_id=? AND alias=?""",(int(admin or actor==i["owner"] or b["input_approved"]),
-           int(admin or actor==o["owner"] or b["output_approved"]),int(admin or b["admin_managed"]),artifact_id,alias))
+           WHERE artifact_id=? AND alias=?""",(int(admin or input_consent or b["input_approved"]),
+           int(admin or output_consent or b["output_approved"]),int(admin or b["admin_managed"]),artifact_id,alias))
     elif action=="revoke":
         c.execute("UPDATE artifact_actions SET revoked=1,revision=revision+1,admin_managed=? WHERE artifact_id=? AND alias=?",(int(admin or b["admin_managed"]),artifact_id,alias))
     elif action=="unlock" and admin and b["revoked"]:
@@ -131,7 +161,7 @@ def change(c,scope,actor,artifact_id,alias,expected_revision,action,admin=False)
 
 
 def approve_artifact_action(artifact_id: str, alias: str, expected_revision: int) -> dict:
-    """Input or output channel owner: approve exactly this action proposal. Grants no generic channel access. Both owners must approve."""
+    """Input/output channel owner, or editor of the artifact and both same-owner channels: approve exactly this action proposal. Independently owned channels still require owner consent. Grants no generic channel access."""
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
         return change(c,scope,actor,artifact_id,alias,expected_revision,"approve")

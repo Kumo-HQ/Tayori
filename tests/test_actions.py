@@ -88,6 +88,77 @@ class Actions(unittest.TestCase):
         r.revoke_access(out,"owner")
         self.assertEqual(a.list_artifact_actions(channel_id=out)[0]["status"],"revoked")
         with self.assertRaises(ValueError): self.submit(b)
+    def test_editor_shared_owner_can_enable_existing_and_create_new_actions(self):
+        out=r.create_channel("Responses","collection",schema=a.RESPONSE_SCHEMA)["id"]
+        # Reproduce a pending legacy proposal without altering its question or response records.
+        b=self.bind(output_channel_id=out)
+        run("UPDATE artifact_actions SET input_approved=0,output_approved=0 WHERE artifact_id=?",(self.art,))
+        for rid in (self.art,self.ch,out): r.grant_access(rid,"editor","editor")
+        identity.set("editor")
+        self.assertEqual(a.list_artifact_actions(artifact_id=self.art)[0]["status"],"pending")
+        self.assertEqual(web.state("alice",self.art,1)[0]["actions"]["poll"]["status"],"unavailable")
+        with self.assertRaisesRegex(ValueError,"revision conflict"): a.approve_artifact_action(self.art,"poll",0)
+        b=a.approve_artifact_action(self.art,"poll",1)
+        self.assertEqual(b["status"],"approved")
+        self.assertEqual(b["output_channel_id"],out)
+        self.assertEqual(r.list_channel_records(out)["records"],[])
+        self.assertEqual(web.state("alice",self.art,1)[0]["actions"]["poll"]["questions"][0]["options"],["Yes","No"])
+        # Use the actual authenticated browser endpoint, not an agent submission.
+        app=FastAPI()
+        def origin(req):
+            if req.headers.get("origin")!="http://testserver": raise HTTPException(403)
+        web.install(app,lambda req:{"id":"alice"} if req.headers.get("x-session")=="yes" else None,origin,page)
+        c=TestClient(app); url=f"/dashboard/artifact/{self.art}/action"
+        payload={"alias":"poll","action_revision":b["revision"],"artifact_revision":1,"question_id":"q-1","question_revision":1,"answer":"Yes"}
+        self.assertEqual(c.post(url,json=payload,headers={"origin":"http://testserver"}).status_code,401)
+        self.assertEqual(c.post(url,json=payload,headers={"origin":"http://testserver","x-session":"yes"}).status_code,200)
+        self.assertEqual(r.list_channel_records(out)["records"][0]["producer"],"@user")
+        new=a.bind_artifact_action(self.art,"second",self.ch)
+        self.assertEqual(new["status"],"approved")
+        self.assertEqual(r.get_channel(new["output_channel_id"])["owner"],"owner")
+        self.assertEqual(r.get_channel(new["output_channel_id"])["role"],"editor")
+        self.assertEqual(r.get_channel_schema(new["output_channel_id"])["schema"],a.RESPONSE_SCHEMA)
+        self.assertEqual(r.list_channel_records(new["output_channel_id"])["records"],[])
+        identity.set("owner")
+        self.assertEqual(r.get_channel(new["output_channel_id"])["role"],"owner")
+        a.revoke_artifact_action(self.art,"poll",b["revision"])
+        identity.set("editor")
+        with self.assertRaises(ValueError): a.approve_artifact_action(self.art,"poll",b["revision"]+1)
+        with self.assertRaises(ValueError): self.bind(output_channel_id=out,expected_revision=b["revision"]+1)
+
+    def test_editor_cannot_share_unrelated_channels_or_bypass_admin_policy(self):
+        out=r.create_channel("Responses","collection")["id"]
+        b=self.bind(output_channel_id=out)
+        r.grant_access(self.art,"editor","editor")
+        r.grant_access(self.ch,"editor","editor")
+        r.grant_access(out,"editor","viewer")
+        identity.set("editor")
+        with self.assertRaises(ValueError): self.bind(output_channel_id=out,expected_revision=1)
+        with self.assertRaises(ValueError): a.approve_artifact_action(self.art,"poll",1)
+        identity.set("owner"); r.grant_access(out,"editor","editor")
+        identity.set("input")
+        third=r.create_channel("Third party questions")["id"]
+        r.publish_channel(third,self.question,0)
+        r.grant_access(third,"owner","viewer"); r.grant_access(third,"editor","editor")
+        identity.set("editor")
+        pending=a.bind_artifact_action(self.art,"third",third,output_channel_id=out)
+        self.assertEqual(pending["status"],"pending")
+        self.assertFalse(pending["input_approved"])
+        self.assertTrue(pending["output_approved"])
+        self.assertEqual(a.approve_artifact_action(self.art,"third",1)["status"],"pending")
+        identity.set("input")
+        self.assertEqual(a.approve_artifact_action(self.art,"third",2)["status"],"approved")
+        identity.set("owner")
+        with r.transaction(True) as c:
+            art=r.resource(c,"alice",self.art); ch=r.resource(c,"alice",self.ch)
+            a.propose(c,"alice","alice",art,ch,"managed",output_channel_id=out,admin=True)
+        identity.set("editor")
+        with self.assertRaises(ValueError): a.approve_artifact_action(self.art,"managed",1)
+        with self.assertRaises(ValueError): a.bind_artifact_action(self.art,"managed",self.ch,output_channel_id=out,expected_revision=1)
+        identity.set("owner"); r.revoke_access(out,"editor")
+        identity.set("editor")
+        self.assertFalse(any(x["alias"]=="poll" for x in a.list_artifact_actions(artifact_id=self.art)))
+
     def test_invalid_destination_and_collection_ids(self):
         with self.assertRaises(ValueError): self.bind(output_channel_id=self.ch)
         identity.set("output")

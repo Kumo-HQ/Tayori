@@ -60,7 +60,11 @@ class LiveBrowser(unittest.TestCase):
                 images.link_artifact_image(a,aid)
                 questions=r.create_channel("Questions")["id"]
                 r.publish_channel(questions,{"question_id":"test-1","question":"Proceed?","options":["Yes","No"]},0)
+                r.grant_access(questions,"editor","editor")
+                identity.set("editor")
                 action=actions.bind_artifact_action(a,"poll",questions)
+                self.assertEqual(action["status"],"approved")
+                identity.set("owner")
                 source+='<div data-tayori-action="poll"></div>'
                 source+='<a id="static-link" href="https://links.example.test/static">Static link</a><a id="unsafe-link" href="javascript:alert(1)">Unsafe</a>'
                 source+=f'<img id="chart" data-tayori-image="{aid}" alt="Chart">'
