@@ -154,6 +154,7 @@ class NativeAttachment(unittest.TestCase):
                 "set_artifact_script", "list_artifact_scripts", "revoke_artifact_script",
                 "propose_artifact_script", "list_artifact_script_proposals",
                 "approve_artifact_script_proposal", "reject_artifact_script_proposal",
+                "get_muse_widget_guidance",
             ])
 
             self.assertIn("responsive",tools["create_artifact"]["description"])
@@ -166,6 +167,26 @@ class NativeAttachment(unittest.TestCase):
                 result=rpc("tools/call",{"name":name,"arguments":arguments})
                 self.assertFalse(result.get("isError",False),result)
                 return json.loads(result["content"][0]["text"])
+            # Opt-in provider guidance uses the actual authenticated MCP entry point.
+            widget_tool = tools["get_muse_widget_guidance"]
+            self.assertIn("Muse iOS Home Screen widgets", widget_tool["description"])
+            self.assertEqual(widget_tool["inputSchema"]["properties"], {})
+            guide = call("get_muse_widget_guidance", {})
+            self.assertEqual(guide["guide_version"], 1)
+            self.assertEqual(guide["data_sync"]["suggested_check_interval_minutes"], 30)
+            self.assertEqual(guide["snapshot_render"]["suggested_ios_refresh_interval_minutes"], 15)
+            self.assertEqual(guide["client_query_cache"]["example_tanstack_query_options"], {
+                "staleTime": 0, "refetchOnMount": "always",
+                "refetchOnWindowFocus": "always", "refetchOnReconnect": "always",
+                "refetchInterval": 60000,
+            })
+            self.assertIn("iOS controls actual execution", " ".join(guide["snapshot_render"]["rules"]))
+            self.assertIn("visibility return", " ".join(guide["client_query_cache"]["rules"]))
+            self.assertIn("get_artifact_data", " ".join(guide["source_contract"]))
+            self.assertIn("list_artifact_images", " ".join(guide["source_contract"]))
+            self.assertIn("discard the signed URL", " ".join(guide["private_image"]))
+            self.assertIn("remove the affected cached", " ".join(guide["private_image"]))
+            self.assertIn("WITHOUT opening", " ".join(guide["diagnose_and_verify"]))
             self.assertEqual(set(tools["delete_resource"]["inputSchema"]["required"]),{"resource_id","confirm"})
             disposable=call("create_artifact",{"title":"Disposable wire dashboard"})["id"]
             call("grant_access",{"resource_id":disposable,"participant":"native-reader","role":"assigner"})

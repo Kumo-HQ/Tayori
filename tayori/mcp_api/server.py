@@ -1,6 +1,7 @@
 """The one MCP registry, preserving tool names, schemas and registration order."""
 from mcp.server.fastmcp import FastMCP
 from .instructions import INSTRUCTIONS
+from .muse_widgets import get_muse_widget_guidance
 from ..auth.participants import get_identity, list_participants
 from ..attachments.storage import delete_unattached_file
 from ..attachments.service import get_attachment_download_url, get_attachment_download_urls, prepare_attachment_upload
@@ -61,6 +62,9 @@ for tool in (scripts.set_artifact_script, scripts.list_artifact_scripts, scripts
              scripts.propose_artifact_script, scripts.list_artifact_script_proposals,
              scripts.approve_artifact_script_proposal, scripts.reject_artifact_script_proposal):
     mcp.tool()(tool)
+
+# Optional, read-only provider guidance; preserve all existing tool names and order.
+mcp.tool()(get_muse_widget_guidance)
 
 # FastMCP 1.12.4 does not expose descriptor metadata in its decorator.
 # Override the low-level list handler while preserving the normal tool registry.
