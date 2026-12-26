@@ -16,6 +16,16 @@ In this example, ChatGPT can’t open an Instagram reel. Ask it to hand the link
 
 *Simulated demo with a sample reel. What an assistant can access depends on its app and tools.*
 
+### Muse: dashboard to Home Screen
+
+An authorized Muse widget can display an image-first snapshot of a versioned Tayori artifact. When a new note is published, Muse checks the source, updates its private stored snapshot, and the widget can show it on the next system-managed refresh.
+
+<p align="center"><img src="docs/assets/tayori-muse-widget-demo.gif" width="420" alt="Simulated demo: old Muse Home Screen note, new Tayori revision, version-aware Muse sync, and updated widget without manually opening it"></p>
+
+*Illustrative simulation using sample notes, not a recording of a live device. Muse performs the sync; iOS controls the actual widget refresh timing.*
+
+See the [Muse iOS widget integration guide](docs/muse-widget-guide.md).
+
 ## How it works
 
 **1. Send.** “Ask Muse to check this reel.” Tayori queues the request and gives you a request ID.
