@@ -18,11 +18,11 @@ In this example, ChatGPT can’t open an Instagram reel. Ask it to hand the link
 
 ### Muse: dashboard to Home Screen
 
-An authorized Muse widget can display an image-first snapshot of a versioned Tayori artifact. When a new note is published, Muse checks the source, updates its private stored snapshot, and the widget can show it on the next system-managed refresh.
+Suppose ChatGPT can check your private home server, but Muse can display an iOS Home Screen widget. Ask ChatGPT to update a shared Tayori Home Server Status artifact daily with a safe summary. Then ask Muse to keep the widget updated from that shared artifact. Only the curated status summary is shared; Muse does not need the server credentials or raw server data.
 
-<p align="center"><img src="docs/assets/tayori-muse-widget-demo.gif" width="420" alt="Simulated demo: old Muse Home Screen note, new Tayori revision, version-aware Muse sync, and updated widget without manually opening it"></p>
+<p align="center"><img src="docs/assets/tayori-muse-widget-demo.gif" width="420" alt="Simulated demo: ask ChatGPT to share a safe daily home-server summary using Tayori, ask Muse to update an iOS widget, and see the changed status on the Home Screen automatically after setup"></p>
 
-*Illustrative simulation using sample notes, not a recording of a live device. Muse performs the sync; iOS controls the actual widget refresh timing.*
+*Simulated example using fictional server status. Muse performs the widget update; iOS controls the actual refresh timing. Each assistant's access depends on its tools and permissions.*
 
 See the [Muse iOS widget integration guide](docs/muse-widget-guide.md).
 
