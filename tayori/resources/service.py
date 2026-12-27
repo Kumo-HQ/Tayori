@@ -364,7 +364,7 @@ def list_channel_records(channel_id: str, after: int=0, limit: int=20) -> dict:
         return {"records":rows,"next_cursor":cursor,"has_more":cursor<r["version"],"version":r["version"]}
 
 def get_artifact(artifact_id: str, version: int | None=None) -> dict:
-    """Read authorized artifact source and its current or retained revision. Original source is returned as text; approved live projections use get_artifact_data."""
+    """Read authorized artifact source and its current or retained revision. Original source is returned as text; approved live projections use get_artifact_data. For an explicitly requested Muse iOS widget integration, read get_muse_widget_guidance first."""
     with transaction() as c:
         scope,actor=principal(c)
         r=require(c,scope,artifact_id,actor,1,"artifact")

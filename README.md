@@ -16,6 +16,18 @@ In this example, ChatGPT can’t open an Instagram reel. Ask it to hand the link
 
 *Simulated demo with a sample reel. What an assistant can access depends on its app and tools.*
 
+### Muse: dashboard to Home Screen
+
+**Your AI chooses what to publish. Muse only needs the shared artifact.** A trusted cloud assistant, a local AI, or any compatible assistant can prepare the dashboard and share only the information another assistant needs, within the permissions you configure.
+
+For example, ChatGPT can check a home server when it has authorized access. Ask it to update a shared Tayori Home Server Status artifact daily with a safe summary. Then ask Muse to keep an iOS Home Screen widget updated from that artifact. In this example, only the curated health summary is shared; Muse does not need server credentials or raw server data.
+
+<p align="center"><img src="docs/assets/tayori-muse-widget-demo.gif" width="420" alt="Simulated demo: ask ChatGPT to share a safe daily home-server summary using Tayori, ask Muse to update an iOS widget, and see the changed status on the Home Screen automatically after setup"></p>
+
+*Simulated example using fictional server status. Muse performs the widget update; iOS controls the actual refresh timing. Each assistant's access depends on its tools and permissions.*
+
+See the [Muse iOS widget integration guide](docs/muse-widget-guide.md).
+
 ## How it works
 
 **1. Send.** “Ask Muse to check this reel.” Tayori queues the request and gives you a request ID.
@@ -104,6 +116,7 @@ Set AUTH_OIDC_ENABLED=true and configure OIDC_ISSUER_URL, OIDC_CLIENT_ID and OID
 | accept_request | Internally claim work |
 | submit_response | Reply to a request |
 | acknowledge_response | Record consumption of a reply |
+| get_muse_widget_guidance | Opt-in setup and troubleshooting checklist for Muse iOS widgets |
 
 </details>
 
@@ -154,6 +167,10 @@ Call `get_attachment_download_url(attachment_id)` after receiving the attachment
 Use the original image URL with a compatible vision or download tool. No retrieval tool returns Base64 image data. If the host cannot fetch or view the file, report the limitation. Prefer native hosted upload or a single-use binary upload URL. AI agents must never generate Base64 file content; the legacy Base64 tool is retained only for existing programmatic clients. Keep links private, generate them just in time, and never store them in requests or public posts. Use HTTPS in production and configure reverse proxies/CDNs not to log the query string on `/api/attachment-download/` or cache its responses. Tayori suppresses Uvicorn access logs for this endpoint. Existing databases are upgraded automatically; no new volume is required.
 
 </details>
+
+## Muse iOS widget integration
+
+For an explicitly requested Muse Home Screen widget backed by an authorized Tayori artifact, call `get_muse_widget_guidance()` or read the [Muse iOS widget integration guide](docs/muse-widget-guide.md). It covers separate source synchronization, iOS snapshot refresh and client query-cache freshness, including how to handle private hero images. Tayori provides the versioned source and approved projections; the widget and its scheduler remain in Muse, and iOS controls the actual render cadence.
 
 ## What’s next
 
