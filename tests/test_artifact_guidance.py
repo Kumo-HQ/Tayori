@@ -34,3 +34,12 @@ class ArtifactGuidanceTests(unittest.TestCase):
         self.assertIn("ask a concise clarification before binding", INSTRUCTIONS)
         self.assertIn("never grant access or broaden projections", INSTRUCTIONS)
         self.assertIn("never fabricate records or user responses", INSTRUCTIONS)
+
+
+    def test_item_scoped_action_guidance(self):
+        html = ('<div data-tayori-action="approval" data-tayori-question-id="item-1"></div>'
+                '<div data-tayori-action="approval" data-tayori-question-id="item-2"></div>')
+        self.assertEqual(binding_warnings(html, {}, {"approval": "approved"}), [])
+        self.assertIn('data-tayori-question-id="QUESTION_ID"', INSTRUCTIONS)
+        self.assertIn("Do not recycle or overwrite an earlier question ID", INSTRUCTIONS)
+        self.assertIn("Do not override user-managed locks", INSTRUCTIONS)

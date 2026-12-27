@@ -124,7 +124,79 @@ class Actions(unittest.TestCase):
         a.revoke_artifact_action(self.art,"poll",b["revision"])
         identity.set("editor")
         with self.assertRaises(ValueError): a.approve_artifact_action(self.art,"poll",b["revision"]+1)
-        with self.assertRaises(ValueError): self.bind(output_channel_id=out,expected_revision=b["revision"]+1)
+        revoked_revision=b["revision"]+1
+        # Explicitly re-propose the same previously delegated connection, not an
+        # approval of the revoked revision itself.
+        with self.assertRaises(ValueError): self.bind(expected_revision=revoked_revision)
+        recovered=self.bind(output_channel_id=out,expected_revision=revoked_revision)
+        self.assertEqual(recovered["status"],"approved")
+        self.assertEqual(recovered["revision"],revoked_revision+1)
+        self.assertEqual(r.list_channel_records(out)["records"][0]["value"]["answer"],"Yes")
+        self.assertEqual(web.state("alice",self.art,1)[0]["actions"]["poll"]["questions"][0]["answered"],"Yes")
+
+    def test_independent_item_questions_editor_recovery_and_user_lock(self):
+        col=r.create_channel("Daily items","collection")["id"]
+        out=r.create_channel("Daily decisions","collection",schema=a.RESPONSE_SCHEMA)["id"]
+        first={"question_id":"item-1","question":"Review one?","options":["Approve","Reject"]}
+        second={"question_id":"item-2","question":"Review two?","options":["Approve","Reject"]}
+        r.publish_channel_records(col,{"item-1":first},"one")
+        for rid in (self.art,col,out): r.grant_access(rid,"editor","editor")
+        b=a.bind_artifact_action(self.art,"daily",col,output_channel_id=out)
+        initial=a.submit("alice",self.art,"daily",b["revision"],1,"item-1",1,"Approve")
+        r.publish_channel_records(col,{"item-2":second},"two")
+        rev=a.revoke_artifact_action(self.art,"daily",b["revision"])["revision"]
+        self.assertEqual(web.state("alice",self.art,1)[0]["actions"]["daily"]["status"],"unavailable")
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"requires a new proposal"):
+            a.approve_artifact_action(self.art,"daily",rev)
+        with self.assertRaises(ValueError):
+            a.bind_artifact_action(self.art,"daily",col,expected_revision=rev)
+        recovered=a.bind_artifact_action(self.art,"daily",col,output_channel_id=out,expected_revision=rev)
+        html='<div id="item1" data-tayori-action="daily" data-tayori-question-id="item-1"></div><div id="item2" data-tayori-action="daily" data-tayori-question-id="item-2"></div>'
+        r.update_artifact(self.art,html,1)
+        qs={q["question_id"]:q for q in web.state("alice",self.art,2)[0]["actions"]["daily"]["questions"]}
+        self.assertEqual(qs["item-1"]["answered"],"Approve")
+        self.assertIsNone(qs["item-2"]["answered"])
+        # Old revision must not submit a response after recovery.
+        with self.assertRaisesRegex(ValueError,"Action changed"):
+            a.submit("alice",self.art,"daily",rev,2,"item-2",2,"Reject")
+        answer=a.submit("alice",self.art,"daily",recovered["revision"],2,"item-2",2,"Reject")
+        records=r.list_channel_records(out)["records"]
+        self.assertEqual([(x["value"]["question_id"],x["value"]["answer"]) for x in records],[("item-1","Approve"),("item-2","Reject")])
+        self.assertEqual(records[0]["value"]["response_id"],initial["response_id"])
+        self.assertEqual(records[1]["value"]["response_id"],answer["response_id"])
+        # A real Tayori user/admin revocation is not an agent-managed revocation.
+        with r.transaction(True) as c:
+            locked=a.change(c,"alice","alice",self.art,"daily",recovered["revision"],"revoke",admin=True)
+        self.assertTrue(locked["admin_managed"])
+        with self.assertRaisesRegex(ValueError,"controlled by the Tayori user"):
+            a.bind_artifact_action(self.art,"daily",col,output_channel_id=out,expected_revision=locked["revision"])
+        self.assertEqual(len(r.list_channel_records(out)["records"]),2)
+
+    def test_revoked_cross_owner_consent_and_changed_destination_not_restored_by_editor(self):
+        out=r.create_channel("Responses","collection")[ "id"]
+        other=r.create_channel("Other responses","collection")[ "id"]
+        for rid in (self.art,self.ch,out,other):r.grant_access(rid,"editor","editor")
+        b=self.bind(output_channel_id=out)
+        rev=a.revoke_artifact_action(self.art,"poll",b["revision"])["revision"]
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"Only the owner"):
+            self.bind(output_channel_id=other,expected_revision=rev)
+        identity.set("owner")
+        r.revoke_access(out,"editor")
+        identity.set("editor")
+        with self.assertRaises(ValueError):self.bind(output_channel_id=out,expected_revision=rev)
+        identity.set("input")
+        third=r.create_channel("Third party")[ "id"]
+        r.publish_channel(third,self.question,0)
+        r.grant_access(third,"owner","viewer");r.grant_access(third,"editor","editor")
+        identity.set("owner");r.grant_access(out,"editor","editor")
+        pending=a.bind_artifact_action(self.art,"third",third,output_channel_id=out)
+        identity.set("input"); approved=a.approve_artifact_action(self.art,"third",pending["revision"])
+        revoked=a.revoke_artifact_action(self.art,"third",approved["revision"])
+        identity.set("editor")
+        with self.assertRaisesRegex(ValueError,"Only the owner"):
+            a.bind_artifact_action(self.art,"third",third,output_channel_id=out,expected_revision=revoked["revision"])
 
     def test_editor_cannot_share_unrelated_channels_or_bypass_admin_policy(self):
         out=r.create_channel("Responses","collection")["id"]
