@@ -144,8 +144,18 @@ class LiveBrowser(unittest.TestCase):
                             frame.locator("#events li img").scroll_into_view_if_needed()
                             expect(frame.locator("#events li img")).to_have_js_property("naturalWidth",1,timeout=10000)
                             expect(frame.get_by_role("button",name="Yes",exact=True)).to_be_enabled()
-                            screen.once("dialog",lambda dialog:dialog.dismiss())
+                            dismissed_action=[]
+                            def dismiss_action(dialog):
+                                dialog.dismiss()
+                                dismissed_action.append(True)
+                            screen.once("dialog",dismiss_action)
                             frame.get_by_role("button",name="Yes",exact=True).click()
+                            # Before attaching the next dialog handler, wait for the
+                            # first dismissal, not merely the already-enabled button.
+                            for _ in range(100):
+                                if dismissed_action:break
+                                screen.wait_for_timeout(50)
+                            self.assertEqual(dismissed_action,[True])
                             expect(frame.get_by_role("button",name="Yes",exact=True)).to_be_enabled()
                             identity.set("owner")
                             self.assertEqual(r.list_channel_records(action["output_channel_id"])["records"],[])
