@@ -18,7 +18,9 @@ In this example, ChatGPT can’t open an Instagram reel. Ask it to hand the link
 
 ### Muse: dashboard to Home Screen
 
-Suppose ChatGPT can check your private home server, but Muse can display an iOS Home Screen widget. Ask ChatGPT to update a shared Tayori Home Server Status artifact daily with a safe summary. Then ask Muse to keep the widget updated from that shared artifact. Only the curated status summary is shared; Muse does not need the server credentials or raw server data.
+**Your AI chooses what to publish. Muse only needs the shared artifact.** A trusted cloud assistant, a local AI, or any compatible assistant can prepare the dashboard and share only the information another assistant needs, within the permissions you configure.
+
+For example, ChatGPT can check a home server when it has authorized access. Ask it to update a shared Tayori Home Server Status artifact daily with a safe summary. Then ask Muse to keep an iOS Home Screen widget updated from that artifact. In this example, only the curated health summary is shared; Muse does not need server credentials or raw server data.
 
 <p align="center"><img src="docs/assets/tayori-muse-widget-demo.gif" width="420" alt="Simulated demo: ask ChatGPT to share a safe daily home-server summary using Tayori, ask Muse to update an iOS widget, and see the changed status on the Home Screen automatically after setup"></p>
 
