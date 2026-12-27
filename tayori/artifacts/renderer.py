@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 ALLOWED = frozenset("main section article aside header footer nav div span a p h1 h2 h3 h4 h5 h6 strong b em i u s small mark sub sup blockquote pre code ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td figure figcaption details summary hr br img progress meter template".split())
 VOID = frozenset(("hr","br","img","col"))
 DISCARD = frozenset("script iframe object embed svg math noscript xmp textarea title noembed noframes plaintext select button form audio video canvas".split())
-ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image data-tayori-image-field data-tayori-thumbnail data-tayori-thumbnail-field data-tayori-action".split())
+ATTR = frozenset("class id style title role aria-label aria-hidden alt width height colspan rowspan scope open max min value low high optimum data-tayori-text data-tayori-repeat data-tayori-value data-tayori-image data-tayori-image-field data-tayori-thumbnail data-tayori-thumbnail-field data-tayori-action data-tayori-question-id".split())
 SCRIPT_ALIAS = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 IMAGE_ID = re.compile(r"[0-9a-f-]{36}\Z")
 
@@ -75,7 +75,7 @@ class Template(HTMLParser):
             if alias and SCRIPT_ALIAS.fullmatch(alias) and alias not in ("__proto__","constructor","prototype"):
                 safe["data-tayori-script-widget"]=alias
                 self.script_aliases.add(alias)
-                for key in ("data-tayori-action","data-tayori-repeat","data-tayori-text"):
+                for key in ("data-tayori-action","data-tayori-question-id","data-tayori-repeat","data-tayori-text"):
                     safe.pop(key,None)
         if tag=="a":
             raw=dict(attrs)
@@ -218,15 +218,21 @@ RUNTIME = r"""
     for(const host of elements(root,'[data-tayori-action]')){
       const alias=host.getAttribute('data-tayori-action');
       const binding=own(actions,alias)?actions[alias]:null;
-      const fingerprint=JSON.stringify([binding,artifactRevision]);
+      // A question-specific host is a presentation selector, never a new grant.
+      // Both server state and submission still require the existing authorized binding.
+      const questionId=host.getAttribute('data-tayori-question-id');
+      const fingerprint=JSON.stringify([binding,artifactRevision,questionId]);
       if(actionViews.get(host)===fingerprint)continue;
       actionViews.set(host,fingerprint);
       host.replaceChildren();
       if(!binding || binding.status!=='ready'){
         const note=document.createElement('p');note.textContent='Action unavailable · awaiting authorization';host.append(note);continue;
       }
-      for(const q of binding.questions){
+      const questions=questionId===null ? binding.questions :
+        binding.questions.filter(q=>q.question_id===questionId);
+      for(const q of questions){
         const group=document.createElement('section');group.className='tayori-question';
+        group.dataset.questionId=q.question_id;
         const title=document.createElement('p');title.textContent=q.question;group.append(title);
         const row=document.createElement('div');row.className='tayori-choices';
         const note=document.createElement('small');note.setAttribute('role','status');
@@ -243,7 +249,7 @@ RUNTIME = r"""
         }
         group.append(row,note);host.append(group);
       }
-      if(!binding.questions.length){const note=document.createElement('p');note.textContent='No questions available';host.append(note);}
+      if(!questions.length){const note=document.createElement('p');note.textContent=questionId===null?'No questions available':'Question unavailable';host.append(note);}
     }
     for(const host of actionViews.keys())if(!host.isConnected)actionViews.delete(host);
   }

@@ -78,8 +78,25 @@ def propose(c,scope,actor,a,i,alias,output_channel_id=None,output_hub_id=None,ex
     editor=not admin and actor!=a["owner"]
     if editor and old:
         _,previous_input,previous_output=parties(c,scope,old)
-        if old["revoked"] or not delegated_editor(c,a,previous_input,previous_output,actor):
+        if not delegated_editor(c,a,previous_input,previous_output,actor):
             raise ValueError("Only the owner may replace this action binding")
+        if old["revoked"]:
+            # Agent-managed revocations stop submission immediately, but a fully
+            # delegated editor may explicitly re-propose the *same* common-owner
+            # connection. Never recover a different owner's consent, a changed
+            # destination, or a workspace-user-managed lock (checked above).
+            common_owner = a["owner"]
+            same_parties = common_owner and all(
+                owner == common_owner for owner in (
+                    previous_input["owner"], previous_output["owner"],
+                    old["artifact_owner"], old["input_owner"], old["output_owner"]
+                )
+            )
+            same_channels = (i["id"] == old["input_channel_id"]
+                             and output_channel_id == old["output_channel_id"]
+                             and output_hub_id is None)
+            if not (same_parties and same_channels):
+                raise ValueError("Only the owner may replace this revoked action binding")
     if editor and not can_edit(c,i,actor): raise ValueError("Editor needs edit access to the question channel")
     if not old and c.execute("SELECT count(*) FROM artifact_actions WHERE artifact_id=?",(a["id"],)).fetchone()[0]>=MAX_ACTIONS:
         raise ValueError("Action binding limit reached")
@@ -111,7 +128,7 @@ def propose(c,scope,actor,a,i,alias,output_channel_id=None,output_hub_id=None,ex
 def bind_artifact_action(artifact_id: str, alias: str, input_channel_id: str,
                          output_channel_id: str | None=None, output_hub_id: str | None=None,
                          expected_revision: int=0) -> dict:
-    """Artifact owner or authorized editor/assigner: connect a question channel to a distinct response collection. Input snapshot or collection records use question_id, question, options (2–8 distinct strings); collection source_key must equal question_id. Omit both output IDs to create a private response hub and collection automatically; provide output_hub_id to create a collection in an editable hub, or output_channel_id to select an existing readable collection. Editors must also have edit access to both channels. Consent is automatic for same-owner resources the editor can edit; separately owned channels still require their owners’ consent. Revoked or user-managed bindings remain owner-controlled. Use <div data-tayori-action="ALIAS"></div> in artifact HTML. Returns output channel ID for list_channel_records. Submission only by authenticated browser user, never an agent."""
+    """Artifact owner or authorized editor/assigner: connect a question channel to a distinct response collection. Input snapshot or collection records use question_id, question, options (2–8 distinct strings); collection source_key must equal question_id. Omit both output IDs to create a private response hub and collection automatically; provide output_hub_id to create a collection in an editable hub, or output_channel_id to select an existing readable collection. Editors must also have edit access to both channels. Consent is automatic for same-owner resources the editor can edit; separately owned channels still require their owners’ consent. An editor of all three same-owner resources may explicitly re-propose an agent-revoked binding using its exact revision and unchanged input/output IDs. Workspace-user-managed and separately owned revoked bindings remain owner-controlled. For per-item decisions, use a distinct <div data-tayori-action="ALIAS" data-tayori-question-id="QUESTION_ID"></div> for each stable question ID; omitting the selector renders all current questions. Returns output channel ID for list_channel_records. Submission only by authenticated browser user, never an agent."""
     with r.transaction(True) as c:
         scope,actor=r.principal(c)
         a=r.require(c,scope,artifact_id,actor,3,"artifact")

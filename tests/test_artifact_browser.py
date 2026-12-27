@@ -284,5 +284,88 @@ class LiveBrowser(unittest.TestCase):
                 identity.reset(who)
                 workspace.reset(scope)
 
+
+    def test_editor_item_specific_decisions_after_agent_revocation(self):
+        """Exercise actual renderer/confirmation with independent item hosts."""
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{"DATABASE_PATH":os.path.join(temp,"items.db")}):
+            initialize_database(lambda c:None)
+            for name in ("owner","editor"):
+                run("INSERT INTO participants(owner,name) VALUES (?,?)",("test",name))
+            scope=workspace.set("test"); who=identity.set("owner")
+            sock=socket.socket();sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+            try:
+                art=r.create_artifact("Independent decisions")["id"]
+                inp=r.create_channel("Items","collection")["id"]
+                out=r.create_channel("Answers","collection",schema=actions.RESPONSE_SCHEMA)["id"]
+                one={"question_id":"item-1","question":"Review one?","options":["Approve","Reject"]}
+                two={"question_id":"item-2","question":"Review two?","options":["Approve","Reject"]}
+                three={"question_id":"item-3","question":"Review three?","options":["Approve","Reject"]}
+                r.publish_channel_records(inp,{"item-1":one},"one")
+                for rid in (art,inp,out):r.grant_access(rid,"editor","editor")
+                identity.set("editor")
+                binding=actions.bind_artifact_action(art,"items",inp,output_channel_id=out)
+                def host(item):
+                    return f'<section id="{item}" data-tayori-action="items" data-tayori-question-id="{item}"></section>'
+                r.update_artifact(art,host("item-1"),0)
+                app=FastAPI();web.install(app,lambda request:{"id":"test"},lambda request:None,page)
+                server=uvicorn.Server(uvicorn.Config(app,log_level="critical",lifespan="off"))
+                thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True);thread.start()
+                try:
+                    for _ in range(100):
+                        if server.started:break
+                        time.sleep(.05)
+                    self.assertTrue(server.started)
+                    with sync_playwright() as pw:
+                        browser=pw.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE","/usr/bin/chromium"),args=["--no-sandbox"])
+                        try:
+                            screen=browser.new_page(viewport={"width":390,"height":844})
+                            screen.goto(f"http://127.0.0.1:{port}/dashboard/artifact/{art}")
+                            frame=screen.frame_locator("#artifact-frame")
+                            first=frame.locator("#item-1")
+                            expect(first.get_by_text("Review one?")).to_be_visible(timeout=10000)
+                            screen.once("dialog",lambda d:d.accept())
+                            first.get_by_role("button",name="Approve").click()
+                            expect(first.get_by_text("Recorded: Approve")).to_be_visible(timeout=10000)
+                            identity.set("owner")
+                            revoked=actions.revoke_artifact_action(art,"items",binding["revision"])
+                            expect(first.get_by_text("Action unavailable",exact=False)).to_be_visible(timeout=10000)
+                            identity.set("editor")
+                            # Explicit expected-revision re-proposal without owner participation.
+                            fresh=actions.bind_artifact_action(art,"items",inp,output_channel_id=out,expected_revision=revoked["revision"])
+                            self.assertEqual(fresh["status"],"approved")
+                            r.publish_channel_records(inp,{"item-2":two},"two")
+                            r.update_artifact(art,host("item-1")+host("item-2")+host("missing"),1)
+                            second=frame.locator("#item-2")
+                            expect(first.get_by_text("Recorded: Approve")).to_be_visible(timeout=10000)
+                            expect(first.get_by_role("button",name="Approve")).to_be_disabled()
+                            expect(second.get_by_text("Review two?")).to_be_visible(timeout=10000)
+                            expect(second.get_by_role("button")).to_have_count(2)
+                            expect(second.get_by_text("Review one?")).to_have_count(0)
+                            expect(frame.locator("#missing")).to_have_text("Question unavailable")
+                            expect(frame.locator("#missing button")).to_have_count(0)
+                            screen.once("dialog",lambda d:d.accept())
+                            second.get_by_role("button",name="Reject").click()
+                            expect(second.get_by_text("Recorded: Reject")).to_be_visible(timeout=10000)
+                            # Retried setup with the same producer/key leaves question revision
+                            # and the recorded response untouched; no new choice is offered.
+                            replay=r.publish_channel_records(inp,{"item-2":two},"two")
+                            self.assertTrue(replay["replayed"])
+                            expect(second.get_by_text("Recorded: Reject")).to_be_visible()
+                            expect(second.get_by_role("button",name="Approve")).to_be_disabled()
+                            r.publish_channel_records(inp,{"item-3":three},"three")
+                            r.update_artifact(art,host("item-1")+host("item-2")+host("item-3"),2)
+                            third=frame.locator("#item-3")
+                            expect(third.get_by_text("Review three?")).to_be_visible(timeout=10000)
+                            expect(third.get_by_role("button",name="Approve")).to_be_enabled()
+                            expect(first.get_by_text("Recorded: Approve")).to_be_visible()
+                            expect(second.get_by_text("Recorded: Reject")).to_be_visible()
+                            self.assertEqual([(v["value"]["question_id"],v["value"]["answer"]) for v in r.list_channel_records(out)["records"]],[("item-1","Approve"),("item-2","Reject")])
+                            self.assertLessEqual(screen.evaluate("document.documentElement.scrollWidth"),390)
+                            if os.getenv("ITEM_ACTION_SCREENSHOT"):screen.screenshot(path=os.environ["ITEM_ACTION_SCREENSHOT"])
+                        finally:browser.close()
+                finally:server.should_exit=True;thread.join(timeout=5)
+            finally:
+                sock.close();identity.reset(who);workspace.reset(scope)
+
 if __name__=="__main__":
     unittest.main()
