@@ -173,6 +173,14 @@ class NativeAttachment(unittest.TestCase):
             self.assertEqual(widget_tool["inputSchema"]["properties"], {})
             guide = call("get_muse_widget_guidance", {})
             self.assertEqual(guide["guide_version"], 2)
+            provider = guide["publisher_and_provider"]
+            self.assertEqual(provider["documented_ios_widget_consumer"], "Muse")
+            publisher_rules = " ".join(provider["rules"])
+            for phrase in ("ChatGPT, Gemini, Grok", "budgeted snapshots, not real-time",
+                           "list_participants", "user authorization",
+                           "create_request", "does not wake Muse",
+                           "do not claim success"):
+                self.assertIn(phrase, publisher_rules)
             coordination = guide["refresh_coordination"]
             self.assertEqual(coordination["schedule_modes"], ["one_off", "recurring", "irregular"])
             self.assertEqual(coordination["example_publish_time"], "13:00")
