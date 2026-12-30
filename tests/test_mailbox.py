@@ -172,9 +172,37 @@ class NativeAttachment(unittest.TestCase):
             self.assertIn("Muse iOS Home Screen widgets", widget_tool["description"])
             self.assertEqual(widget_tool["inputSchema"]["properties"], {})
             guide = call("get_muse_widget_guidance", {})
-            self.assertEqual(guide["guide_version"], 1)
+            self.assertEqual(guide["guide_version"], 2)
+            provider = guide["publisher_and_provider"]
+            self.assertEqual(provider["documented_ios_widget_consumer"], "Muse")
+            publisher_rules = " ".join(provider["rules"])
+            for phrase in ("ChatGPT, Gemini, Grok", "budgeted snapshots, not real-time",
+                           "list_participants", "user authorization",
+                           "create_request", "does not wake Muse",
+                           "do not claim success"):
+                self.assertIn(phrase, publisher_rules)
+            coordination = guide["refresh_coordination"]
+            self.assertEqual(coordination["schedule_modes"], ["one_off", "recurring", "irregular"])
+            self.assertEqual(coordination["example_publish_time"], "13:00")
+            self.assertEqual(coordination["example_consumer_check_time"], "13:15")
+            self.assertEqual(coordination["example_timezone"], "America/Toronto")
+            self.assertEqual(coordination["example_offset_minutes"], 15)
+            schedule_rules = " ".join(coordination["rules"])
+            for phrase in ("multiple times per day", "weekly", "no daily-only requirement",
+                           "bounded retry with backoff", "does not wake clients",
+                           "replace obsolete consumer checks"):
+                self.assertIn(phrase, schedule_rules)
             self.assertEqual(guide["data_sync"]["suggested_check_interval_minutes"], 30)
-            self.assertEqual(guide["snapshot_render"]["suggested_ios_refresh_interval_minutes"], 15)
+            self.assertEqual(guide["snapshot_render"]["suggested_ios_refresh_interval_minutes"], 60)
+            sync_rules = " ".join(guide["data_sync"]["rules"])
+            self.assertIn("An unchanged check must not write/touch the renderable snapshot", sync_rules)
+            self.assertIn("invalidate/refetch the affected stored-snapshot query once", sync_rules)
+            render_rules = " ".join(guide["snapshot_render"]["rules"])
+            self.assertIn("24 requested periodic refreshes per day", render_rules)
+            self.assertIn("deduplicate against the change-triggered reload", render_rules)
+            self.assertIn("no fixed display deadline", render_rules)
+            self.assertIn("afternoon publication", " ".join(guide["diagnose_and_verify"]))
+            self.assertIn("foreground-only read", " ".join(guide["client_query_cache"]["rules"]))
             self.assertEqual(guide["client_query_cache"]["example_tanstack_query_options"], {
                 "staleTime": 0, "refetchOnMount": "always",
                 "refetchOnWindowFocus": "always", "refetchOnReconnect": "always",
@@ -315,6 +343,12 @@ class NativeAttachment(unittest.TestCase):
             self.assertIn("AI agents must not call", tools["upload_attachment"]["description"])
             from tayori.mcp_api.instructions import INSTRUCTIONS
             self.assertIn("Agents must NEVER generate", INSTRUCTIONS)
+            for phrase in ("not a permanent brand-based routing table",
+                           "current official provider documentation",
+                           "list_participants discovers registered identities only",
+                           "as-of date", "with authorization",
+                           "Re-evaluate known recommendations"):
+                self.assertIn(phrase, INSTRUCTIONS)
             args_upload = {"filename":"original.png","mime_type":"image/png","size":len(png)}
             def grant(caller=token):
                 g=success("prepare_binary_upload",args_upload,caller)
