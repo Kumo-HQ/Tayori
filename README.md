@@ -20,11 +20,11 @@ In this example, ChatGPT can’t open an Instagram reel. Ask it to hand the link
 
 **Your AI chooses what to publish. Muse only needs the shared artifact.** A trusted cloud assistant, a local AI, or any compatible assistant can prepare the dashboard and share only the information another assistant needs, within the permissions you configure.
 
-For example, ChatGPT can check a home server when it has authorized access. Ask it to update a shared Tayori Home Server Status artifact on your chosen schedule with a safe summary. Then ask Muse to check shortly after each publication, for example at 1:15 p.m. when the publishing agent runs at 1 p.m. in the same time zone. Daily, multiple daily, weekly and on-demand schedules work as examples of host-side coordination. In this example, only the curated health summary is shared; Muse does not need server credentials or raw server data.
+For example, ask your trusted coding agent to prepare a short daily email briefing at 8:00 a.m. from the email account it is authorized to read. Publish only selected action items, dates and a safe summary to a private Tayori Daily Brief artifact, then give Muse viewer access to that artifact. Muse checks for a changed version at 8:15 a.m. in the same time zone and updates its widget snapshot. The publishing agent retains its email access; Muse does not receive email credentials, tokens, raw email bodies, attachments or unrelated inbox data.
 
-<p align="center"><img src="docs/assets/tayori-muse-widget-demo.gif" width="420" alt="Simulated demo: ask ChatGPT to share a safe daily home-server summary using Tayori, ask Muse to update an iOS widget, and see the changed status on the Home Screen automatically after setup"></p>
+<p align="center"><img src="docs/assets/tayori-muse-widget-demo.gif" width="420" alt="Simulated daily email briefing: a trusted coding agent publishes only selected summary items to Tayori at 8 AM, Muse checks at 8:15 AM, and the iOS Home Screen later displays the new snapshot"></p>
 
-*Simulated example using fictional server status. Muse performs the widget update; iOS controls the actual refresh timing. Each assistant's access depends on its tools and permissions.*
+*Simulated example with fictional email summaries. The scheduled check is not a real-time display promise: iOS controls when the Home Screen redraws. Other publication and check schedules, including one-off and multiple daily updates, can be arranged through the respective hosts.*
 
 See the [Muse iOS widget integration guide](docs/muse-widget-guide.md).
 

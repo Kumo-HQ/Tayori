@@ -39,7 +39,7 @@ The publishing agent and the consumer each use their own authorized scheduler. T
 
 Example user prompts (replace the times, time zone and artifact with your own):
 
-- Publisher: “At 1 p.m. Toronto time every Monday and Thursday, publish my approved server health summary to the existing shared Tayori artifact.”
+- Publisher: “At 1 p.m. Toronto time every Monday and Thursday, publish my selected email action items and dates to the existing shared Tayori artifact without sharing raw emails, attachments or credentials.”
 - Muse: “Keep my widget updated from that artifact. Check at 1:15 p.m. Toronto time on Monday and Thursday, with a bounded late-publication retry where supported. Use hourly requested redraws and refresh only on changed content. Do not touch the widget on unchanged checks.”
 
 These prompts are instructions for the respective hosts, not Tayori scheduler API calls. Confirm host support and user authorization before setting up tasks. Existing ordinary dashboard refresh is unaffected.
