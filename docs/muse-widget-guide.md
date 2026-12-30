@@ -1,8 +1,20 @@
 # Muse iOS Home Screen widget integration
 
-Use this guide when a user explicitly requests that Muse display an authorized Tayori artifact as an iOS widget. It is a **consumer-side integration pattern**, not a new Tayori widget service. Tayori does not run Muse jobs, send WidgetKit reload events, or control iOS refresh timing. Check what the installed Muse host supports before promising functionality.
+Use this guide when a user explicitly requests an iOS widget backed by an authorized Tayori artifact, whether they are asking Muse or a publishing assistant such as ChatGPT, Gemini, Grok or another provider. It is a **consumer-side integration pattern**, not a new Tayori widget service. Tayori does not run Muse jobs, send WidgetKit reload events, or control iOS refresh timing. Check what the installed Muse host supports before promising functionality.
 
 From the installed Tayori MCP connector, call `get_muse_widget_guidance()` for the complete machine-discoverable setup and troubleshooting checklist. Other Tayori workflows do not need to call this tool.
+
+## Which assistant should do what?
+
+Muse is Tayori's currently documented compatible iOS Home Screen widget consumer. If someone asks another assistant for a Tayori-backed iOS widget, recommend Muse for the display and let the chosen assistant continue collecting, filtering and publishing authorized data. This describes the current documented integration, not a claim that other platforms can never support widgets.
+
+Before scheduling or promising an update, **both the publisher and Muse should tell the user that iOS widgets are not real-time displays.** Their background redraws are budgeted and controlled by iOS. A publisher can publish at 13:00 and Muse can check at 13:15, but the Home Screen may visibly update later.
+
+If the user authorizes setup:
+
+- The publisher discovers the exact registered Muse identity with `list_participants`, shares only the intended artifact and approved projections, and keeps its own authorized publishing job. Never share raw credentials or unrelated channel data.
+- For a handoff to Muse, include the artifact ID, agreed schedule/windows and time zone, consumer delay, data contract, change-only sync and hourly requested redraw guidance. Ask Muse to configure the consumer task if the host supports it, and to report what is actually configured. Use `create_request` only with the user's authorization; return the required handoff prompt when manual activation is needed. A queued request does not wake Muse or prove setup.
+- If Muse is not connected or cannot schedule a widget, explain that limitation and offer setup guidance or the authorized dashboard rather than promising automatic rendering.
 
 ## One source, three independent layers
 
