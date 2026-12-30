@@ -1,9 +1,9 @@
 """Opt-in integration guidance for Muse clients, not a widget runtime."""
 
 def get_muse_widget_guidance() -> dict:
-    """Read-only setup/troubleshooting guide for Muse iOS Home Screen widgets backed by an authorized Tayori artifact. Covers versioned sync, snapshot rendering, stale query caches, private images, and verification. Use only for an explicitly requested Muse widget integration."""
+    """Read-only setup/troubleshooting guide for Muse iOS Home Screen widgets backed by an authorized Tayori artifact. Covers configurable producer/consumer schedules, version-aware sync, budget-conscious snapshot rendering, query caches, private images, and verification. Use only for an explicitly requested Muse widget integration."""
     return {
-        "guide_version": 1,
+        "guide_version": 2,
         "scope": (
             "For Muse iOS Home Screen widgets consuming Tayori artifacts. This is "
             "client-side guidance, not a Tayori widget, scheduled job or automatic wake-up. "
@@ -26,13 +26,48 @@ def get_muse_widget_guidance() -> dict:
             "version. Check access and image links on each authorized sync check, even "
             "when the source version is unchanged."
         ],
+        "refresh_coordination": {
+            "schedule_modes": ["one_off", "recurring", "irregular"],
+            "example_publish_time": "13:00",
+            "example_consumer_check_time": "13:15",
+            "example_timezone": "America/Toronto",
+            "example_offset_minutes": 15,
+            "rules": [
+                "Agree with the user and publisher on the authorized artifact, publication "
+                "schedule or expected window, time zone (including daylight saving), and "
+                "acceptable delay. Support one-off, multiple times per day, hourly, weekly "
+                "or irregular/on-demand publication; there is no daily-only requirement.",
+                "The publisher may be any authorized cloud AI, local agent or scheduled "
+                "coding task. It publishes the curated complete source before the consumer "
+                "checks. Muse needs only the shared artifact and approved projections, "
+                "not the publisher's private tools, credentials or raw data.",
+                "Example: the publisher updates at 13:00 in America/Toronto; Muse checks "
+                "at 13:15 in the same time zone. Configure any user-authorized recurrence "
+                "or list of windows separately in each host. The 15-minute offset is an "
+                "example sync delay, not a widget redraw interval or a guaranteed deadline.",
+                "At the agreed consumer time, run the normal authorized version-aware "
+                "sync. If the publication is late or unchanged, perform only a bounded "
+                "retry with backoff if supported, or wait for the next normal check. "
+                "Never present an unchanged snapshot as a newly published one.",
+                "For unpredictable publication, use a configurable bounded version-check "
+                "schedule or manual sync. An optional publisher message can carry the "
+                "artifact ID and committed version, if the user authorizes correspondence; "
+                "it is only a hint until Muse checks access and versions. Tayori queues "
+                "messages but does not wake clients or run scheduled jobs.",
+                "When the producer changes cadence, coordinate the new windows and replace "
+                "obsolete consumer checks instead of adding duplicate timers. Do not "
+                "change unrelated widget schedules."
+            ]
+        },
         "data_sync": {
             "suggested_check_interval_minutes": 30,
             "on_rerender_when_stale": True,
             "rules": [
-                "Schedule a bounded check in Muse, if supported. On widget render or "
-                "full-space open, trigger the same check if the last check is stale; "
-                "do not fetch from Tayori on every client query or every timer tick.",
+                "Schedule a bounded check in Muse, if supported, at the agreed consumer "
+                "times; 30 minutes is a fallback polling example for irregular sources, "
+                "not a fixed requirement. On widget render or full-space open, trigger "
+                "the same check only if the last check is stale; do not fetch from "
+                "Tayori on every client query or redraw.",
                 "Deduplicate overlapping requests server-side by authorized account, "
                 "artifact and widget. Use a single-flight lock or equivalent atomic "
                 "guard, clear it on success/failure and use finite timeouts/backoff.",
@@ -43,7 +78,14 @@ def get_muse_widget_guidance() -> dict:
                 "number of times. Do not mark an incomplete sync as current.",
                 "On successful unchanged check, update the last-checked time without "
                 "re-downloading the image or duplicating history. Keep last-check and "
-                "last-successful-content timestamps distinct."
+                "last-successful-content timestamps distinct. An unchanged check must not "
+                "write/touch the renderable snapshot, invalidate its query, or request "
+                "an iOS timeline reload. Store operational check metadata separately.",
+                "After a changed authorized snapshot is committed, invalidate/refetch "
+                "the affected stored-snapshot query once; request a targeted widget "
+                "refresh through supported host features once for that committed state, "
+                "coalescing bursts and overlapping triggers. A permission removal also "
+                "changes what may be displayed and requires clearing affected content."
             ]
         },
         "private_image": [
@@ -62,14 +104,28 @@ def get_muse_widget_guidance() -> dict:
             "rather than fall back to a previously authorized copy."
         ],
         "snapshot_render": {
-            "suggested_ios_refresh_interval_minutes": 15,
+            "suggested_ios_refresh_interval_minutes": 60,
+            "apple_reference": "https://developer.apple.com/documentation/widgetkit/keeping-a-widget-up-to-date/",
             "rules": [
                 "An iOS widget displays a system-rendered snapshot, not the authenticated "
                 "Tayori dashboard as a live web page. Render the Muse-hosted, authorized "
                 "snapshot instead; a widget tap can open the full Muse space and links.",
-                "Request the refresh interval if the widget host supports it. iOS "
-                "controls actual execution and can defer refresh; never promise a "
-                "15-minute deadline. Sync checks and widget re-renders are separate.",
+                "Request an hourly redraw as a conservative starting interval if "
+                "the host supports it. iOS controls actual execution and can defer "
+                "refresh. Apple documents a variable, limited per-widget reload budget; "
+                "hourly is 24 requested periodic refreshes per day, not 24 guaranteed "
+                "renders or a guaranteed allowance.",
+                "Source checks, query freshness and OS timeline redraws are separate. "
+                "Do not force-refresh or touch the widget every time a poll, UI query "
+                "or background task runs. Only request a reload for newly committed "
+                "renderable state (including revocation) or an explicitly authorized "
+                "manual refresh. Coalesce multiple refresh mechanisms for the same state.",
+                "If the host needs an explicit scheduled refresh, use a targeted "
+                "post-publication check/refresh at each agreed consumer window, following "
+                "successful sync; deduplicate against the change-triggered reload. "
+                "Do not blindly force it if no new version or authorized content changed. "
+                "Avoid high-frequency invalidation loops. WidgetKit can delay or coalesce "
+                "requests, so no fixed display deadline is promised.",
                 "After changing the refresh configuration, if the installed widget "
                 "still uses the old cadence, remove and re-add it once if needed."
             ]
@@ -92,8 +148,10 @@ def get_muse_widget_guidance() -> dict:
                 "the example is not a required Muse API.",
                 "Refetch or invalidate the private stored-snapshot query on visibility "
                 "return if the host exposes that event. Coalesce overlapping refetches. "
-                "The 60-second poll reads the widget's local/server snapshot, not "
-                "Tayori itself, and runs only while the host permits execution.",
+                "The 60-second poll is an optional foreground-only read of the widget's "
+                "local/server snapshot, not Tayori itself. It must not write/touch stored "
+                "data, trigger timeline reloads, or force background execution. Invalidate "
+                "the query on actual content change, not on unchanged background checks.",
                 "For transient fetch failures, mark allowed retained data stale and "
                 "retry with backoff; enforce an expiry/retention policy. Do not retain "
                 "content after authorization is revoked."
@@ -104,8 +162,10 @@ def get_muse_widget_guidance() -> dict:
             "image links, then inspect the stored Muse sourceVersion and last sync "
             "result. If Muse storage is behind, fix the data sync.",
             "If Muse storage is current but the Home Screen is old, inspect the widget's "
-            "requested timeline refresh and actual rendering. Do not stack long "
-            "independent intervals and assume an exact total delay.",
+            "requested timeline refresh and actual rendering. Audit duplicate timer, "
+            "touch and invalidation paths; repeated reload requests can exhaust the "
+            "iOS budget. Separate health/sync metadata from renderable state and avoid "
+            "stacking independent intervals or assuming an exact total delay.",
             "If opening the widget immediately shows the latest note while the Home "
             "Screen does not, verify query invalidation/refetch on mount, focus, "
             "reconnect and visibility return; changing only the scheduler is insufficient.",
@@ -113,7 +173,10 @@ def get_muse_widget_guidance() -> dict:
             "hero image; verify exactly one sync, the stored matching version/bytes, "
             "the new result on the next actual Home Screen render WITHOUT opening "
             "the widget, and correct full-space links. Test unchanged data, overlapping "
-            "checks, temporary failure and revocation. Label actual iOS verification "
-            "pending if only server/UI data was inspected."
+            "checks, temporary failure and revocation. Also test an afternoon publication "
+            "and another distinct publication window without reinstalling the widget; "
+            "unchanged checks must not request any timeline reload, and overlapping "
+            "changed checks must coalesce. Test a late publication and a schedule change. "
+            "Label actual iOS verification pending if only server/UI data was inspected."
         ]
     }
