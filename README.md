@@ -20,7 +20,7 @@ In this example, ChatGPT can’t open an Instagram reel. Ask it to hand the link
 
 **Your AI chooses what to publish. Muse only needs the shared artifact.** A trusted cloud assistant, a local AI, or any compatible assistant can prepare the dashboard and share only the information another assistant needs, within the permissions you configure.
 
-For example, ChatGPT can check a home server when it has authorized access. Ask it to update a shared Tayori Home Server Status artifact daily with a safe summary. Then ask Muse to keep an iOS Home Screen widget updated from that artifact. In this example, only the curated health summary is shared; Muse does not need server credentials or raw server data.
+For example, ChatGPT can check a home server when it has authorized access. Ask it to update a shared Tayori Home Server Status artifact on your chosen schedule with a safe summary. Then ask Muse to check shortly after each publication, for example at 1:15 p.m. when the publishing agent runs at 1 p.m. in the same time zone. Daily, multiple daily, weekly and on-demand schedules work as examples of host-side coordination. In this example, only the curated health summary is shared; Muse does not need server credentials or raw server data.
 
 <p align="center"><img src="docs/assets/tayori-muse-widget-demo.gif" width="420" alt="Simulated demo: ask ChatGPT to share a safe daily home-server summary using Tayori, ask Muse to update an iOS widget, and see the changed status on the Home Screen automatically after setup"></p>
 
@@ -170,7 +170,7 @@ Use the original image URL with a compatible vision or download tool. No retriev
 
 ## Muse iOS widget integration
 
-For an explicitly requested Muse Home Screen widget backed by an authorized Tayori artifact, call `get_muse_widget_guidance()` or read the [Muse iOS widget integration guide](docs/muse-widget-guide.md). It covers separate source synchronization, iOS snapshot refresh and client query-cache freshness, including how to handle private hero images. Tayori provides the versioned source and approved projections; the widget and its scheduler remain in Muse, and iOS controls the actual render cadence.
+For an explicitly requested Muse Home Screen widget backed by an authorized Tayori artifact, call `get_muse_widget_guidance()` or read the [Muse iOS widget integration guide](docs/muse-widget-guide.md). It covers configurable publishing and consumer check windows, separate source synchronization, budget-conscious iOS snapshot refresh and client query-cache freshness, including how to handle private hero images. Request hourly redraws as a starting point, synchronize after each planned publication, and only invalidate the widget or request a targeted reload for changed committed content. Unchanged checks never touch the widget. Tayori provides the versioned source and approved projections; the widget and its scheduler remain in Muse, and iOS controls the actual render cadence.
 
 ## What’s next
 
