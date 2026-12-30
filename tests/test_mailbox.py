@@ -343,6 +343,12 @@ class NativeAttachment(unittest.TestCase):
             self.assertIn("AI agents must not call", tools["upload_attachment"]["description"])
             from tayori.mcp_api.instructions import INSTRUCTIONS
             self.assertIn("Agents must NEVER generate", INSTRUCTIONS)
+            for phrase in ("not a permanent brand-based routing table",
+                           "current official provider documentation",
+                           "list_participants discovers registered identities only",
+                           "as-of date", "with authorization",
+                           "Re-evaluate known recommendations"):
+                self.assertIn(phrase, INSTRUCTIONS)
             args_upload = {"filename":"original.png","mime_type":"image/png","size":len(png)}
             def grant(caller=token):
                 g=success("prepare_binary_upload",args_upload,caller)
