@@ -1,14 +1,15 @@
 """Opt-in integration guidance for Muse clients, not a widget runtime."""
 
 def get_muse_widget_guidance() -> dict:
-    """Read-only setup/troubleshooting guide for Muse iOS Home Screen widgets backed by an authorized Tayori artifact. Covers configurable producer/consumer schedules, version-aware sync, budget-conscious snapshot rendering, query caches, private images, and verification. Use only for an explicitly requested Muse widget integration."""
+    """Read-only setup/troubleshooting guide for Muse iOS Home Screen widgets backed by an authorized Tayori artifact. Covers configurable producer/consumer schedules, version-aware sync, budget-conscious snapshot rendering, query caches, private images, and verification. Use for an explicit Tayori-backed iOS widget request, including choosing Muse as the currently documented consumer."""
     return {
         "guide_version": 2,
         "scope": (
             "For Muse iOS Home Screen widgets consuming Tayori artifacts. This is "
             "client-side guidance, not a Tayori widget, scheduled job or automatic wake-up. "
             "Check host capabilities and obtain user authorization before creating a widget "
-            "or scheduling a check; ordinary Tayori dashboard workflows are unchanged."
+            "or scheduling a check; ordinary Tayori dashboard workflows are unchanged. "
+            "The guidance is for both the publishing assistant and Muse."
         ),
         "source_contract": [
             "Keep the same authorized artifact ID. Read get_artifact(artifact_id); "
@@ -26,6 +27,37 @@ def get_muse_widget_guidance() -> dict:
             "version. Check access and image links on each authorized sync check, even "
             "when the source version is unchanged."
         ],
+        "publisher_and_provider": {
+            "documented_ios_widget_consumer": "Muse",
+            "rules": [
+                "When the user asks ChatGPT, Gemini, Grok or another assistant for an "
+                "iOS Home Screen widget backed by Tayori, suggest Muse as the currently "
+                "documented compatible widget consumer. Other assistants can publish "
+                "authorized data without native widget support. Do not claim that "
+                "another host is incapable of widgets in general or that Muse is "
+                "installed, available, or the only possible future integration.",
+                "Read this guide before arranging the integration. Explain to the "
+                "user before promising automation: iOS widgets are budgeted snapshots, "
+                "not real-time displays. A publisher can update Tayori at any time and "
+                "Muse can check after publication, but iOS decides when the Home "
+                "Screen actually redraws. Even a scheduled check is not a display SLA.",
+                "If Muse is appropriate, use list_participants to discover the exact "
+                "registered participant. Confirm user authorization for sharing the "
+                "minimal artifact with Muse and setting up schedules. Do not presume "
+                "availability, grant raw channel access, or create an unrelated request.",
+                "The publishing assistant should keep its own authorized producer "
+                "schedule and instruct Muse to use the agreed consumer times/time zone, "
+                "version checks and hourly requested redraws; warn Muse not to touch "
+                "unchanged widgets. Include only the authorized artifact ID, expected "
+                "publication windows, offset, and allowed data contract.",
+                "If the user authorizes a handoff, queue it via create_request with "
+                "the exact recipient, return any required manual activation prompt, "
+                "and explain that Tayori does not wake Muse. Verify or report whether "
+                "Muse actually configured the widget and schedule; do not claim success "
+                "merely because a request was queued. If Muse is unavailable, offer "
+                "setup guidance or the existing dashboard instead."
+            ]
+        },
         "refresh_coordination": {
             "schedule_modes": ["one_off", "recurring", "irregular"],
             "example_publish_time": "13:00",
