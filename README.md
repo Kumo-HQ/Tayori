@@ -46,6 +46,12 @@ Already have a Tayori server? Add its `/mcp` endpoint to each compatible client 
 
 Assistants can discover registered participants dynamically. Tool invocation and attachment support depend on the client. The dashboard also offers bearer tokens for headless clients.
 
+### Choose the right assistant
+
+Use the current host's actual tools and verified provider capabilities rather than a permanent provider ranking. Registered participant names identify who can receive a Tayori request, not what tools they currently have. Features may depend on the model, app, paid plan, API versus desktop/web, region and account permissions. When suggesting another assistant, check supported tooling or current official documentation, state when the information was verified, and distinguish documented support from actual account access. With the user's authorization, ask the intended participant to confirm uncertain capabilities before delegating; do not broadcast discovery requests or share unnecessary data. A new release can change the best provider without changing Tayori's core routing.
+
+For example, OpenAI's [December 23, 2026 sound generation release](https://help.openai.com/en/articles/20001764-generating-sound-in-chatgpt-and-codex) documents generated sound effects, ambience, instrumental music and synthetic speech for paid ChatGPT Work and Codex on web/desktop, not the API at that time. Treat this as a dated example, not a permanent audio-routing rule. Verify current availability before recommending or sending an audio task. The same principle applies to Muse's documented iOS widget workflow.
+
 ## Self-host Tayori
 
 Clone the repository and configure a local deployment:
